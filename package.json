@@ -1,0 +1,31 @@
+{
+  "version": "3.18.4",
+  "type": "module",
+  "bin": {
+    "zk-kit": "dist/cli.js"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.5",
+    "typescript": "^7.0.2"
+  },
+  "license": "MIT",
+  "name": "zk-kit-core",
+  "description": "Standalone zk-kit CLI",
+  "exports": {
+    ".": "./dist/index.js",
+    "./exec": "./dist/lib/exec.js",
+    "./notebook": "./dist/lib/notebook.js",
+    "./zk": "./dist/lib/zk.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json",
+    "cli": "bun src/cli.ts"
+  }
+}
