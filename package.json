@@ -1,5 +1,5 @@
 {
-  "version": "3.18.4",
+  "version": "3.19.0",
   "type": "module",
   "bin": {
     "zk-kit": "dist/cli.js"

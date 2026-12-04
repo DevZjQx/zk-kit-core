@@ -21,7 +21,7 @@ import { similarCandidates, similarTags } from './similar.ts'
 import type { SimilarCandidate, TagHit } from './similar.ts'
 import { linkContextOf } from './edge-context.ts'
 import { fenceMask } from './fence.ts'
-import { emptyTemplateSlots } from './sections.ts'
+import { emptyTemplateSlots, mergeTemplateSlots, sectionHeadings } from './sections.ts'
 import { normalizeTitle, noteKey } from './wikilink.ts'
 
 export class ZkError extends Error {
@@ -1926,9 +1926,17 @@ export interface NewNoteInput {
    * 一份真相 —— 以前无论模板长什么样都往正文追加，frontmatter 的 `tags: []` 永远空着，得手工补。
    */
   tags?: string[]
+  /**
+   * 标题 / 文件名撞上已有笔记时怎么办。
+   * `error`（默认）= 抛错；`skip` = 不建、把已有那篇当结果返回（`created: false`），
+   * 让 PTC 里的循环写不用 try/catch 也能一条条跑完。
+   */
+  onConflict?: 'error' | 'skip'
 }
 
 export interface NewNoteResult {
+  /** 这次是否真的新建了；`false` = `onConflict: 'skip'` 撞上已有笔记，其余字段描述那篇已有的 */
+  created: boolean
   path: string
   absPath: string
   title: string
@@ -1947,10 +1955,18 @@ export interface NewNoteResult {
   /** 给了 summary 却没写进去的原因；笔记本身已经建好，不影响调用方继续用 */
   summaryWarning?: string
   /**
-   * 模板内容槽空着的标题（Content / Key claims / Quotes）：正文以 `##` 开头时，
-   * `{{content}}` 落在这些槽后面，它们就成了空壳。只提示、不改正文。
+   * 模板内容槽空着的标题（Content / Key claims / Quotes）：`mergeTemplateSlots` 之后仍空着的漏网槽。
+   * 正常写入应当为空数组；非空说明排版还有噪声（只提示、不改正文）。
    */
   emptyTemplateSections: string[]
+  /** 正文里重复出现、被并进模板槽的标题（`## Summary` 写了两份时记第二份） */
+  mergedSlots: string[]
+  /** 内容搬走后仍空着、被删掉的模板内容槽标题（Content / Key claims / Quotes） */
+  droppedSlots: string[]
+  /** 最终文件里的二级小节标题（按出现顺序），用来核对落盘形状，省一次 read */
+  sections: string[]
+  /** frontmatter 里的稳定 ID（老模板没有的话是空串） */
+  id: string
 }
 
 /** 文件名里不收的字符：路径分隔符 + Windows 非法字符（库会被同步到 Windows / 塞进 zip） */
@@ -2008,6 +2024,29 @@ export async function createNote(
   // 给了 name 就是确定的 basename：先校验，后面建完直接换名
   const wanted = input.name ? normalizeNoteName(input.name) : ''
   const dir = (input.dir ?? cfg.notesDir).replace(/^\/+/, '') || '.'
+  const skipOnConflict = input.onConflict === 'skip'
+  /** 已有文件的标题：优先 frontmatter，其次文件名 stem（撞名 skip 时别把请求里的标题当成它的） */
+  const titleOf = (abs: string, fallback: string): string => {
+    try {
+      const title = parseFrontmatter(fs.readFileSync(abs, 'utf8')).fields.title
+      return String(title ?? '').trim() || fallback
+    } catch { return fallback }
+  }
+  /** `onConflict: 'skip'` 的返回：已有那篇的路径与形状，`created: false` */
+  const existingResult = (abs: string, existingTitle: string): NewNoteResult => {
+    let sections: string[] = []
+    let id = ''
+    try {
+      const text = fs.readFileSync(abs, 'utf8')
+      sections = sectionHeadings(text)
+      id = String(parseFrontmatter(text).fields.id ?? '')
+    } catch { /* 读不到就只给路径 */ }
+    return {
+      path: relPathOf(cfg, abs), absPath: abs, title: existingTitle, created: false,
+      archived: [], similar: [], tagHints: [], summaryApplied: false,
+      emptyTemplateSections: [], mergedSlots: [], droppedSlots: [], sections, id,
+    }
+  }
 
   // 一次全库扫描（含归档）干两件事：活笔记查重 + 归档同名提醒。
   // 以前是各跑一次 `zk list`：同一个库扫两遍，还多起一个进程。
@@ -2031,6 +2070,7 @@ export async function createNote(
         const key = normalizeTitle(title)
         const existing = snapshot.find((n) => !inArchive(cfg, n.path) && normalizeTitle(n.title) === key)
         if (existing) {
+          if (skipOnConflict) return existingResult(absPathOf(cfg, existing.path), existing.title)
           throw new ZkError(
             `同名笔记已存在：${existing.path}`,
             '换一个标题，或直接用 read / edit 改那一篇；归档里的旧结论不参与查重，可以复用标题',
@@ -2045,6 +2085,7 @@ export async function createNote(
           && path.posix.dirname(n.path) === dirKey
           && normalizeTitle(n.title) === key)
         if (existing) {
+          if (skipOnConflict) return existingResult(absPathOf(cfg, existing.path), existing.title)
           throw new ZkError(
             `同目录下已有同名笔记：${existing.path}`,
             '换一个标题，或直接用 read / edit 改那一篇',
@@ -2067,6 +2108,10 @@ export async function createNote(
   // name 是确定的，撞名在建之前就能查出来：zk 撞名是 exit 0 + 丢正文，不能等它
   const clash = wanted && [...before].find((f) => path.basename(f, path.extname(f)) === wanted)
   if (clash) {
+    if (skipOnConflict) {
+      const clashAbs = path.join(dirAbs, clash)
+      return existingResult(clashAbs, titleOf(clashAbs, path.basename(clash, path.extname(clash))))
+    }
     throw new ZkError(
       `同名笔记已存在：${dir === '.' ? '' : dir + '/'}${clash}`,
       '换一个 name，或直接用 read / edit 改那一篇',
@@ -2107,6 +2152,7 @@ export async function createNote(
     )
   }
   if (before.has(path.basename(abs))) {
+    if (skipOnConflict) return existingResult(abs, titleOf(abs, title))
     throw new ZkError(
       `同名笔记已存在：${relPathOf(cfg, abs)}`,
       '同名时 zk 不覆盖（这次传入的正文被丢弃了，原文件一个字都没动）。换个标题，或直接用 read / edit 改那一篇',
@@ -2162,11 +2208,31 @@ export async function createNote(
       markIndexDirty(cfg)
     }
   } catch { /* 收尾失败：文件已落盘，不回滚、不误导 */ }
+  // 模板槽合并：正文自己写了 `## Summary` / `## Content` / `## Key claims` / `## Quotes` / `## Links` 时，
+  // 把内容搬进模板的槽、删掉重复标题与空壳 —— `{{content}}` 落在槽后面，不合并就一定是重影。
+  // 收尾失败一律吞掉：笔记已经建好，不能让一次排版整理看起来像整次创建失败。
+  let mergedSlots: string[] = []
+  let droppedSlots: string[] = []
+  try {
+    const text = fs.readFileSync(finalAbs, 'utf8')
+    const result = mergeTemplateSlots(text)
+    if (result.text !== text) {
+      fs.writeFileSync(finalAbs, result.text, 'utf8')
+      markIndexDirty(cfg)
+    }
+    mergedSlots = result.merged
+    droppedSlots = result.dropped
+  } catch { /* 收尾失败：文件已落盘，不回滚 */ }
   // 模板内容槽空着（正文自己起了 `##`）：这是 `{{content}}` 落在 `## Content` 下面的必然形状。
   // 只报告、不改正文 —— 与 fillSummary 的「只填不删」同一原则；判定在 lib/sections.ts，lint 共用。
   let emptyTemplateSections: string[] = []
+  let sections: string[] = []
+  let id = ''
   try {
-    emptyTemplateSections = emptyTemplateSlots(fs.readFileSync(finalAbs, 'utf8')).map((slot) => slot.heading)
+    const text = fs.readFileSync(finalAbs, 'utf8')
+    emptyTemplateSections = emptyTemplateSlots(text).map((slot) => slot.heading)
+    sections = sectionHeadings(text)
+    id = String(parseFrontmatter(text).fields.id ?? '')
   } catch { /* 收尾失败：文件已落盘，不回滚 */ }
   // 近义标签：只用建之前那份快照（建完再扫一遍等于多起一个进程），归档里的旧词汇不算
   let tagHints: Array<TagHit & { input: string }> = []
@@ -2180,6 +2246,7 @@ export async function createNote(
     tagHints = inputTags.flatMap((input) => similarTags(input, inventory, 2).map((hit) => ({ ...hit, input })))
   }
   return {
+    created: true,
     path: relPathOf(cfg, finalAbs),
     absPath: finalAbs,
     title,
@@ -2189,6 +2256,10 @@ export async function createNote(
     summaryApplied,
     summaryWarning,
     emptyTemplateSections,
+    mergedSlots,
+    droppedSlots,
+    sections,
+    id,
   }
 }
 
@@ -2309,7 +2380,8 @@ export function attachSummaries(cfg: Config, notes: NoteRecord[]): NoteRecord[] 
  *   · 没有这一节（flat 的笔记只有 `# 标题`）→ 在一级标题下面补一节；
  *   · 已经有内容（正文自己写了 Summary）→ 一个字不动，返回 applied=false 让调用方去提醒。
  *
- * 只填不删：正文里多写了一节 `## Content` 属于排版噪音，交给调用方去提醒，不在这里静默改正文。
+ * 这里只填不删：正文里重复的 `## Content` / `## Summary` 交给 `mergeTemplateSlots`（`createNote` 收尾）
+ * 并进模板槽，不在这一个函数里动正文。
  */
 export function fillSummary(content: string, summary: string): { text: string; applied: boolean } {
   // 摘要是一段话：换行会在小节里长出第二段，压成一行
@@ -2453,7 +2525,7 @@ export async function linkNotes(
   signal?: AbortSignal,
 ): Promise<LinkResult> {
   const fromAbs = absPathOf(cfg, fromPath)
-  if (!fs.existsSync(fromAbs)) throw new ZkError(`笔记不存在：${fromPath}`)
+  if (!fs.existsSync(fromAbs)) throw new ZkError(`笔记不存在：${fromPath}`, undefined, 'not-found')
   assertWritablePath(cfg, fromAbs)
   assertNotMeta(cfg, fromAbs, '作为链接来源')
 
@@ -2475,11 +2547,12 @@ export async function linkNotes(
     throw new ZkError(
       `找不到要链接的笔记：${target}`,
       hints.length ? `是不是想链：${hints.join('、')}` : '先用 zk_search 查一下标题，或用 zk_new 把它建出来',
+      'not-found',
     )
   }
   const targetAbs = absPathOf(cfg, targetDoc.absPath || targetDoc.path)
   assertNotMeta(cfg, targetAbs, '作为链接目标')
-  if (targetAbs === fromAbs) throw new ZkError('不能链接自己', '换一个目标笔记')
+  if (targetAbs === fromAbs) throw new ZkError('不能链接自己', '换一个目标笔记', 'self-link')
   const stem = linkStemOf(cfg, targetAbs)
   const link = `[[${stem}]]`
 

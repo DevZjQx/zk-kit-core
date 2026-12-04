@@ -49,7 +49,7 @@ zk-kit dream --days 7
 zk-kit tidy
 ```
 
-- `new` 可用 `--name` 指定短文件名，用 `--summary` 为支持 Summary 的模板填摘要。新建普通笔记写入稳定 `id`，已有笔记和日记保持原样。可用 `read --query 示例` 查读，或从检索结果复制实际路径，代入 `zk-kit read <路径>`、`zk-kit append <路径> --text '追一段' --heading 后续` 或 `zk-kit link <来源路径> <目标路径或标题>`。
+- `new` 可用 `--name` 指定短文件名，用 `--summary` 为支持 Summary 的模板填摘要。新建普通笔记写入稳定 `id`，已有笔记和日记保持原样；正文里自己写的 `## Summary` / `## Key claims` / `## Quotes` 会并进模板对应的槽。可用 `read --query 示例` 查读，或从检索结果复制实际路径，代入 `zk-kit read <路径>`、`zk-kit append <路径> --text '追一段' --heading 后续` 或 `zk-kit link <来源路径> <目标路径或标题>`。
 - `search` 在有查询词时默认按相关性排序，含中文时合并全文与子串结果。`recall` 默认用 500 词装配检索结果，`--fit degrade` 允许把装不下的详情降为索引行再试。`walk` 只走一跳，种子可以是路径、精确标题或稳定 `id`，`--limit` 按方向计。
 - `query -- …` 传参给 `zk list`，由本工具控制笔记本、格式与排除项。`lint` 和 `dream` 给出诊断与整理材料。`dream` 未给 `--days` 时按 `DREAMS.md` 的上次做梦日期定窗口，缺记录时取 7 天。`tidy` 默认预演，`tidy --fix` 仅删除整段只有 `#tag` 且标签已全部在 frontmatter 里的段落。
 - `doctor` 检查可执行文件、笔记本、模板、group、结构、记忆、人格与索引。`persona` 查看人格模板状态和用量。检索或写入可用 `--json` 获取结构化结果，例如 `search '示例' --json`。可用 `zk-kit --help` 查看命令概览。
