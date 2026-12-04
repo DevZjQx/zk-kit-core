@@ -407,6 +407,25 @@ export interface WalkResult {
     completeness: 'complete' | 'partial';
 }
 /**
+ * 笔记引用解析（严格）：路径 / `[[路径]]` 只看磁盘（0 个子进程）；标题 / `[[id]]`
+ * 走一次 `zk list -M exact`（1 个子进程）。
+ *
+ * **不做全文检索兜底**：路径写错 / 标题不存在就是没找到，绝不拿检索 top1 冒充目标。
+ * 真机事故里 `[[notes/concepts/转发等于转嫁理解成本]]` 指向一个还不存在的文件，
+ * 旧的 `findNote` 退回全文检索，把它静默链到了 `1017提升空间`，`linkNotes` 还报成功。
+ * 所以「写进库里的引用」（双链、替代笔记、走图种子）都必须走这个入口。
+ *
+ * 为什么不用「全库扫描 + resolveWikiTarget」：10k 上那是一整趟 `zk list`（约 2.6 s / 2 MB），
+ * 会把单种子 1 跳从 2 个进程抬到 3 个，与 R8 的成本口径不符。
+ * `-M exact` 实测能命中 frontmatter 的 id 与标题，但它是「逐词精确」而不是「整串相等」
+ * （`记忆预算` 会同时命中 `记忆预算的另一篇`），所以拿到候选后还要在 JS 里比对一次
+ * id / 标题 / 文件名，对不上就当没找到 —— 不拿第一个命中冒充种子。
+ */
+export declare function resolveNoteRef(cfg: Config, raw: string, opts?: {
+    includeArchived?: boolean;
+    allowExcluded?: boolean;
+}, signal?: AbortSignal): Promise<WalkSeed | null>;
+/**
  * R8：从一篇种子出发走一跳（按篇反查，不建全图）。
  *
  * 成本：路径种子 = `both` 2 个子进程（backlinksOf + outlinksOf，10k 实测见 docs/bench-baseline.md）；
@@ -451,7 +470,14 @@ export interface NoteDoc extends NoteRecord {
 }
 /** 按路径读一篇（路径可以是相对笔记本的，也可以是笔记本内的绝对路径） */
 export declare function readNote(cfg: Config, p: string, signal?: AbortSignal): Promise<NoteDoc>;
-/** 按路径或搜索词找一篇 */
+/**
+ * 按路径或搜索词找一篇（只读展示用）。
+ *
+ * 路径形态（含 `/` 或带后缀）只认磁盘：文件不在就是 null，**不退回全文检索** ——
+ * 那会让「路径写错」静默变成「展示另一篇」，和错链是同一个坑（见 resolveNoteRef）。
+ * 双链写的是不带后缀的 stem，所以路径形态补一次 `.md` 再找。
+ * 标题 / 关键词形态照旧走检索：这是 `show --query` 的模糊入口。
+ */
 export declare function findNote(cfg: Config, query: string, signal?: AbortSignal): Promise<NoteDoc | null>;
 export interface NewNoteInput {
     title: string;
