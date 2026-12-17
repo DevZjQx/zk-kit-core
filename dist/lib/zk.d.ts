@@ -3,8 +3,8 @@ import type { SimilarCandidate, TagHit } from './similar.ts';
 export declare class ZkError extends Error {
     readonly hint: string | undefined;
     /**
-     * 机器可判的类别（'not-found' / 'outside' / 'bad-path' …）。
-     * 调用方要分状态码就读它，别去匹配中文文案 —— 文案一改，匹配就静默失效。
+     * Machine-readable category ('not-found' / 'outside' / 'bad-path' ...).
+     * Callers should branch on this, never match message text — one wording change silently breaks matching.
      */
     readonly code: string | undefined;
     constructor(message: string, hint?: string, code?: string);
@@ -24,138 +24,138 @@ export interface NoteRecord {
     created: string;
     modified: string;
     lead: string;
-    /** 命中片段（R2）：优先 zk 的 snippets[0]，深处命中时从 rawContent 取窗口；精简格式路径没有就空串 */
+    /** Hit snippet (R2): prefer zk snippets[0]; deep hits take a window from rawContent; empty string on lean paths */
     snippet: string;
-    /** 15.6：frontmatter summary 优先，否则 `## Summary` 首段（≤240 字）；只在读盘路径取，老笔记为空串 */
+    /** 15.6: frontmatter summary first, else first `## Summary` paragraph (≤240 chars); disk-read paths only, empty for old notes */
     summary: string;
     words: number;
-    /** zk 原样给出的 frontmatter；没写 frontmatter 就是空对象 */
+    /** frontmatter as given by zk; empty object when absent */
     metadata: Record<string, unknown>;
-    /** 稳定 ID：frontmatter 的 `id`；老笔记 / 日记没有就是空串，身份退回 path */
+    /** Stable ID: frontmatter `id`; empty string for old notes / journals, identity falls back to path */
     id: string;
-    /** metadata.status；老笔记没有这个字段 → 空串 */
+    /** metadata.status; empty string when old notes lack the field */
     status: string;
     type: string;
     authority: string;
 }
 export interface SearchOptions {
     query?: string;
-    /** 只看这些路径（相对笔记本；包含其子孙） */
+    /** Only these paths (notebook-relative; includes descendants) */
     paths?: string[];
     tags?: string[];
     since?: string;
     until?: string;
     limit?: number;
-    /** created-desc | created-asc | modified-desc | title-asc | relevance（有 query 时默认，不传 --sort） */
+    /** created-desc | created-asc | modified-desc | title-asc | relevance (default with query, no --sort passed) */
     sort?: string;
     orphan?: boolean;
     brokenLinks?: boolean;
-    /** 只要这些 status（在 JS 层过滤）；空 = 不过滤 */
+    /** Only these status values (filtered in JS); empty = no filter */
     status?: string[];
-    /** 只要这些 type（在 JS 层过滤）；空 = 不过滤 */
+    /** Only these types (filtered in JS); empty = no filter */
     type?: string[];
-    /** true = 连归档目录一起查（复查旧结论 / 校验 superseded-by 时才用） */
+    /** true = include archive (only when reviewing old conclusions / verifying superseded-by) */
     includeArchived?: boolean;
 }
-/** ISO 时间 → 本地日期 YYYY-MM-DD（zk 给的是 UTC，别拿它当日历） */
+/** ISO time → local date YYYY-MM-DD (zk gives UTC; do not treat it as calendar date) */
 export declare function localDate(iso: string): string;
 export declare function managedBin(): string;
 export declare function hasNotebook(cfg: Config): boolean;
-/** `zk --version` → "0.15.7"；跑不起来 / 输出不对 → null */
+/** `zk --version` → "0.15.7"; cannot run / bad output → null */
 export declare function versionOf(bin: string): Promise<string | null>;
-/** 找 zk：显式路径 → $ZK_BIN → PATH → 插件托管目录（都不跑 --version 之外的探测） */
+/** Find zk: explicit path → $ZK_BIN → PATH → managed directory (no probing beyond --version) */
 export declare function resolveZk(cfg: Config): Promise<ZkLocation | null>;
 export declare function requireZk(cfg: Config): Promise<ZkLocation>;
 /**
- * 索引状态与冷启动守卫。
+ * Index state and cold-start guard.
  *
- * 背景：db 缺失或上次被杀时，zk 会由**下一条读命令自己**重建索引。
- * 10k / 1 链约 200 s、3 链约 13 min，而代码默认超时是 60 s —— 进程被 SIGTERM 杀掉后
- * 留下 `.zk/notebook.db-journal`（半库），下一次读又是一次全量重建，于是
- * 「读 → 杀 → 半库 → 再读」永远走不出去。
+ * Background: when db is missing or the last process was killed, zk rebuilds the index on the **next read command**.
+ * 10k / 1 link takes ~200 s, 3 links ~13 min, while the default timeout is 60 s — after SIGTERM leaves
+ * `.zk/notebook.db-journal` (half library), the next read rebuilds fully again, so
+ * "read → kill → half db → read" never escapes.
  *
- * 口径：
- *   · db 有、没有 -journal / -wal → ready，照常跑（60 s 超时不变）；
- *   · 小库（≤ autoBuildMaxNotes）→ 让这条命令自己建，但给它建库的预算，不再 60 s 杀掉；
- *   · 大库 → 后台起 `zk index`（长超时），先等 waitMs；等不到就报「索引在建」，
- *     而不是再起一条会被杀掉的读命令；
- *   · 有 -journal 且没人在写 → 上次被杀；同样走后台重建，并明说「索引不完整」。
+ * Rules:
+ *   · db exists without -journal / -wal → ready, run normally (60 s timeout unchanged);
+ *   · Small library (≤ autoBuildMaxNotes) → let this command build, with build budget instead of 60 s kill;
+ *   · Large library → start `zk index` in background (long timeout), wait waitMs; if not done report "index building"
+ *     instead of starting another read command that gets killed;
+ *   · -journal present and nobody writing → killed last time; rebuild in background too and say "index incomplete".
  *
- * 只认事务日志这一个信号：`zk index` 在一个事务里写完整库，正常提交时 SQLite 删 journal，
- * 被杀时它留在原地（1k / 10k 实测都是如此），不必在笔记本里额外写标记文件。
+ * Only the transaction journal is used as signal: `zk index` writes the whole library in one transaction; SQLite removes
+ * the journal on commit, leaves it on kill (measured on 1k / 10k), so no extra marker file is needed in the notebook.
  */
 export type IndexState = 'ready' | 'missing' | 'interrupted';
 /**
- * 索引策略。测试会改 `waitMs` / `lockWaitMs` / `autoBuildMaxNotes` 把等待压到毫秒级；
- * 生产路径一律用默认值（不要从配置里读 —— 这几个数是实测定的）。
+ * Index policy. Tests tune `waitMs` / `lockWaitMs` / `autoBuildMaxNotes` to millisecond waits;
+ * production uses defaults (do not read from config — these numbers are empirically determined).
  */
 export declare const indexPolicy: {
-    /** 建索引预算：10k / 3 链约 13 min（6.6 s + 26 ms × 链接数），留一倍余量 */
+    /** Build budget: 10k / 3 links ~13 min (6.6 s + 26 ms × links), with 2x headroom */
     buildTimeoutMs: number;
-    /** 冷建时最多阻塞工具调用多久；等不到就让调用先失败，后台继续建 */
+    /** Max blocking wait for a tool call during cold build; if not done, fail the call while background continues */
     waitMs: number;
     /**
-     * 别的进程持锁时，读路径最多等多久（显式重建传 `waitMs`）。
-     * 不能用 15 s：10k 库建库要几分钟，这期间的每次读都会白卡一轮。
+     * Max wait on read path when another process holds the lock (explicit rebuild passes `waitMs`).
+     * Cannot be 15 s: a 10k library build takes minutes and every read would stall meanwhile.
      */
     lockWaitMs: number;
-    /** 这个规模以内让命令自己建：200 篇约 1 s，塞进长超时也不会卡住调用 */
+    /** Up to this size let the command build itself: 200 notes ~1 s, safe under long timeout */
     autoBuildMaxNotes: number;
-    /** 建索引连续失败时，这段时间内直接报错、不重启进程（避免 fork 风暴） */
+    /** After repeated build failures, report errors without restarting processes during this window (prevents fork storms) */
     failureCooldownMs: number;
 };
-/** 只看磁盘、不打子进程：ready / missing / interrupted（半库） */
+/** Disk only, no child processes: ready / missing / interrupted (half library) */
 export declare function indexStateOf(cfg: Config): IndexState;
 /**
- * 写后可读（R6）：正文 / 链接改了，SQLite 索引要等下一次 `zk index` 才看得见。
+ * Readable after write (R6): when body / links change, the SQLite index sees them only after next `zk index`.
  *
- * `.zk/dsh-index-state.json` 记两个单调计数：
- *   · generation         每次插件写盘 +1（append / link / summary / 改名 / 搬归档）；
- *   · indexedGeneration  最近一次成功的 `zk index` 覆盖到的 generation。
- * generation > indexedGeneration 就是「有写入还没进索引」。
+ * `.zk/dsh-index-state.json` stores two monotonic counters:
+ *   · generation         +1 on every plugin disk write (append / link / summary / rename / archive move);
+ *   · indexedGeneration  generation covered by the last successful `zk index`.
+ * generation > indexedGeneration means "writes not yet indexed".
  *
- * 为什么用计数而不是布尔：建索引期间又发生写入时不能把 dirty 一并清掉 ——
- * startIndexBuild 在建库前拍下 generation，成功后只把 indexedGeneration 推到那个快照，
- * 建库期间的写入自然留下差值，下一次读者再补一次。
+ * Why counters instead of boolean: writes during an index build must not be cleared —
+ * startIndexBuild snapshots generation before building; on success it advances indexedGeneration only to that snapshot,
+ * so writes during build leave a difference for the next reader.
  */
 interface IndexGenState {
     generation: number;
     indexedGeneration: number;
 }
-/** 写盘之后标脏：绝不能因为标脏失败，让已经落盘的写入看起来失败了 */
+/** Mark dirty after write: a mark failure must never make an already written change look failed */
 export declare function markIndexDirty(cfg: Config): void;
-/** 给测试 / doctor 看当前差值；不暴露写接口 */
+/** Show current diff to tests / doctor; no write API exposed */
 export declare function indexDirtyState(cfg: Config): IndexGenState;
 /**
- * 「索引可能落后」的粗判（doctor / zk_lint 只提示，不自动重建）。
+ * Coarse "index may be behind" check (doctor / zk_lint hint only, no auto-rebuild).
  *
- * 两条线索：
- *   1. 我们自己写盘留下的 dirty（generation > indexedGeneration）—— 准确；
- *   2. 外部在插件之外动文件：只看顶层条目的 mtime（10⁴ 篇不付 10⁴ 次 stat）。
- *      目录 mtime 只在**新增 / 删除 / 改名**时变；改已有文件的正文不会变 ——
- *      所以正文的外部修改**一定漏报**，不是「可能漏报」。注释与文案都不要把这点说小。
+ * Two clues:
+ *   1. Dirty left by our own writes (generation > indexedGeneration) — accurate;
+ *   2. External edits outside the plugin: only top-level entry mtime (10⁴ notes avoids 10⁴ stats).
+ *      Directory mtime changes only on **add / delete / rename**; editing an existing file's body does not —
+ *      so external body edits are **always missed**, not "possibly missed". Comments and wording must not downplay this.
  */
 export declare function indexLagHint(cfg: Config): string | null;
 /**
- * 读之前补一次增量索引（R6 的「写后可读」）。返回一条告警，或 null。
+ * Refresh incremental index before read (R6 "readable after write"). Returns a warning, or null.
  *
- * 优先级：db 不完整（missing / interrupted）时**一律不在这里建**，
- * 交给紧随其后的 `ensureIndexReady` —— 它决定「小库自己补完 / 大库后台建并报 index-building」。
- * 所以 stale 回退只可能落在「完整但过期的 db」上，绝不会退回读半库，
- * 也就不会把冷建守卫修掉的「读 → 杀 → 半库 → 再读」循环放回来。
+ * Priority: when db is incomplete (missing / interrupted), **never build here**;
+ * leave it to `ensureIndexReady` — it decides "small library builds itself / large library builds in background and reports index-building".
+ * So stale fallback can only land on "complete but stale db", never read a half db,
+ * and never reintroduces the "read → kill → half db → read" loop fixed by the cold-start guard.
  *
- * 挂在 zk() 这个唯一读入口上，searchNotesDetailed / lint / dream 以及 findNote / stats / 反查
- * 都自动覆盖；不脏时只是一次 stat + 一次读状态文件。
+ * Hooked on zk() the single read entry, searchNotesDetailed / lint / dream and findNote / stats / reverse queries
+ * are all covered; when clean it is just one stat + one state-file read.
  */
 export declare function flushIndexIfDirty(cfg: Config, signal?: AbortSignal): Promise<string | null>;
 /**
- * 跑一条 zk 命令，返回 stdout；非零退出 → ZkError（带 zk 自己最后几行 stderr）。
+ * Run a zk command and return stdout; non-zero exit → ZkError (with zk's last stderr lines).
  *
- * `opts.warnings` 收 exit 0 时的 stderr warning：zk 解析不了 frontmatter 只在这里吭一声，
- * 不收的话那篇笔记就从索引里静默消失（能搜不到、也不进任何一个巡检桶）。
+ * `opts.warnings` collects stderr warnings on exit 0: zk only mutters here when frontmatter cannot be parsed;
+ * not collecting means that note silently disappears from the index (unsearchable and absent from every lint bucket).
  *
- * `init` / `index` 不走索引守卫：前者还没有笔记本，后者本来就是显式重建（调用方自带超时）。
- * 别名（runAlias）也不走 —— 那是用户自己的命令，不知道它会不会碰索引。
+ * `init` / `index` bypass the index guard: former has no notebook yet, latter is an explicit rebuild (caller supplies timeout).
+ * Aliases (runAlias) bypass too — user commands, unknown whether they touch the index.
  */
 export declare function zk(cfg: Config, args: string[], opts?: {
     signal?: AbortSignal;
@@ -169,17 +169,17 @@ export interface AliasRunResult {
     stderr: string;
 }
 /**
- * 执行 `zk <别名> [argv...]`。
+ * Run `zk <alias> [argv...]`.
  *
- * 为什么不自己 `$SHELL -c`：别名里可以有 `$@`、管道、`$SHELL` 语法，这些语义只有 zk
- * 自己完整；插件把 argv 当数组交给 zk，由 zk 负责引用，模型给的参数不会拼进 shell。
+ * Why not `$SHELL -c`: aliases can contain `$@`, pipes, `$SHELL` syntax that only zk interprets fully;
+ * the plugin passes argv as an array to zk, which handles quoting, so model-supplied args never enter a shell.
  *
- * 两个环境细节：
- *   · `ZK_NOTEBOOK_DIR`：别名里通常写 `zk list …`，内层 zk 靠它找到同一本笔记本；
- *   · `PATH`：内层 `zk` 必须能解析 —— 用户可能把 zk 放在托管目录 / 自定义路径，不一定在 PATH 里。
+ * Two environment details:
+ *   · `ZK_NOTEBOOK_DIR`: aliases usually write `zk list ...`; inner zk finds the same notebook via this;
+ *   · `PATH`: inner `zk` must resolve — users may put zk in managed dir / custom path, not necessarily on PATH.
  *
- * 不传 `--no-input`：它会出现在别名的 `$@` 里（`zk ls --no-input` 能接受，任意命令不一定）。
- * 交互式别名（`edit` 之类）本来就不适合工具调用，靠超时兜底。
+ * No `--no-input`: it would appear in the alias's `$@` (`zk ls --no-input` accepts it, arbitrary commands may not).
+ * Interactive aliases (`edit` etc.) are not suitable for tool calls anyway; timeout covers them.
  */
 export declare function runAlias(cfg: Config, name: string, argv?: string[], opts?: {
     cwd?: string;
@@ -187,92 +187,92 @@ export declare function runAlias(cfg: Config, name: string, argv?: string[], opt
     timeoutMs?: number;
 }): Promise<AliasRunResult>;
 export interface ZkParseError {
-    /** 笔记本相对路径 */
+    /** Notebook-relative path */
     path: string;
-    /** zk 给的原因，例如 `yaml: line 2: did not find expected node content` */
+    /** Reason from zk, e.g. `yaml: line 2: did not find expected node content` */
     reason: string;
 }
 /**
- * 从收集到的 warning 里挑出 frontmatter 解析失败的笔记。
+ * Pick notes with frontmatter parse failures from collected warnings.
  *
- * 归档 / raw / meta 文件即使写坏也不影响检索口径（它们本来就不进索引查询），
- * 报出来只会把真问题淹掉 —— 所以按 `excludedNames` 同一套口径过滤。
+ * Archive / raw / meta files matter little even when malformed (not in index queries anyway);
+ * reporting them drowns real problems — filter by the same `excludedNames` rule.
  */
 export declare function parseErrorWarnings(cfg: Config, warnings: string[]): ZkParseError[];
-/** 搜索 / 列举笔记 */
+/** Search / list notes */
 /**
- * 所有查询都排除的路径/文件名。
- * 两个坑：
- *   · 不传 glob（`-x 'archive/**'` 会静默失效）；
- *   · `-x` 是**相对 cwd** 解析的，不是相对 `--notebook-dir` —— 插件跑在任意 cwd 下，
- *     所以一律拼成绝对路径，否则换台机器/换个工作目录排除就静默失效。
+ * Paths/filenames excluded from every query.
+ * Two pitfalls:
+ *   · No globs (`-x 'archive/**'` silently fails);
+ *   · `-x` resolves **relative to cwd**, not `--notebook-dir` — the plugin runs in arbitrary cwd,
+ *     so always use absolute paths; otherwise exclusions silently stop working on another machine / cwd.
  */
 export declare function excludedNames(cfg: Config, opts?: {
     includeArchived?: boolean;
 }): string[];
-/** 相对路径是否落在某个目录下（含目录本身）—— 用于把 dailyDir 映射成 type=daily */
+/** Whether a relative path is under a directory (including itself) — maps dailyDir to type=daily */
 export declare function isUnderDir(rel: string, dir: string): boolean;
-/** 查询里有没有 CJK：有就值得多跑一次正则（中文召回不完整是已知失败模式） */
+/** Whether query contains CJK: worth one extra regex pass (incomplete CJK recall is a known failure mode) */
 export declare function hasCjk(text: string): boolean;
 /**
- * R3：把 CJK 多词查询切成词。按空白 / 标点切、去重、保留 ≥2 字、最多 4 个；
- * 少于 2 个词、纯 ASCII 或超过 4 个词都返回 []，交给现有「整串正则」两遍策略。
+ * R3: split a multi-word CJK query into words. Split on whitespace / punctuation, dedupe, keep ≥2 chars, max 4;
+ * fewer than 2 words, pure ASCII, or more than 4 words returns [], leaving the existing "whole-string regex" two-pass strategy.
  */
 export declare function splitCjkQuery(query: string): string[];
-/** 多词正则：转义后做 alternation，仍然一次进程召回（不做逐词 N 次进程） */
+/** Multi-word regex: escaped alternation, still one process recall (no N processes per word) */
 export declare function cjkAlternation(words: string[]): string;
-/** `fts` = 只跑了全文索引；`regex` = 全文检索没结果 / 出错，退回子串；`mixed` = 两者合并且正则真的补到了结果 */
+/** `fts` = full-text index only; `regex` = no full-text result / error, fell back to substring; `mixed` = merged and regex actually added hits */
 export type MatchStrategy = 'fts' | 'regex' | 'mixed';
 /**
- * 三态截断：
- *   complete = 所有命中都已检查，返回的就是全部（或用户 limit 内的全部）；
- *   partial  = 还有命中没返回（limit 或扫描上限触顶），能解释「为什么少」；
- *   unknown  = 无法判断（解析失败 / 补充策略失败）—— 不能拿它冒充完整。
+ * Tri-state truncation:
+ *   complete = all hits checked, returned set is all (or all within user limit);
+ *   partial  = more hits exist (limit or scan cap hit), explains "why short";
+ *   unknown  = cannot tell (parse failure / fallback strategy failure) — never pass it off as complete.
  */
 export type Completeness = 'complete' | 'partial' | 'unknown';
 export interface SearchResult {
     notes: NoteRecord[];
     matchStrategy: MatchStrategy;
     completeness: Completeness;
-    /** true = 还有匹配结果没返回（limit 或扫描上限） */
+    /** true = more matches not returned (limit or scan cap) */
     hasMore: boolean;
-    /** 这次实际检查了多少条候选（zk 返回的原始条数） */
+    /** Candidates actually checked this run (raw count from zk) */
     scanned: number;
     /**
-     * 精确命中总数（R2）：只在 completeness === 'complete' 时给出。
-     * zk 的 `Found N notes` 被 --limit 截断，拿不到 limit 之外的真实总数；
-     * partial / unknown 时缺失，不能拿 count 冒充。
+     * Exact hit total (R2): only present when completeness === 'complete'.
+     * zk's `Found N notes` is cut by --limit; true total beyond limit unavailable;
+     * absent for partial / unknown, never fake with count.
      */
     total?: number;
 }
-/** 带三态的扫描结果：lint / dream / 首页都从这里拿「有没有扫全」 */
+/** Scan result with tri-state: lint / dream / home all get "did scan finish" from here */
 export interface NoteScanResult {
     notes: NoteRecord[];
     completeness: Completeness;
-    /** 实际返回的篇数（触顶时 = limit） */
+    /** Notes actually returned (= limit when capped) */
     scanned: number;
-    /** 本次扫描上限 */
+    /** Scan limit for this run */
     limit: number;
 }
 /**
- * 检索 + 用了哪种匹配策略。
+ * Search + which match strategy was used.
  *
- * 中文只在 0 命中时兜底是不够的：FTS 命中 1–2 条时模型会以为「库里只有这些」，
- * 然后建重复笔记。所以**含 CJK 的查询两遍都跑**（FTS + `-M re`），按路径去重合并；
- * 纯 ASCII 查询保持单进程，不付这份开销。
+ * Falling back only on zero hits is not enough for CJK: when FTS hits 1–2 notes the model thinks "that's all",
+ * then creates duplicates. So **CJK queries run both passes** (FTS + `-M re`), deduped and merged by path;
+ * pure ASCII keeps one process and avoids the cost.
  */
 export declare function searchNotesDetailed(cfg: Config, opts?: SearchOptions, signal?: AbortSignal): Promise<SearchResult>;
-/** 只要结果、不要策略的旧入口（绝大多数调用方） */
+/** Legacy entry returning notes only (most callers) */
 export declare function searchNotes(cfg: Config, opts?: SearchOptions, signal?: AbortSignal): Promise<NoteRecord[]>;
-/** 巡检 / 做梦一次最多扫多少篇：到顶就告警，不静默截断（静默失败最难查） */
+/** Max notes scanned per lint / dream run: hitting cap warns, never silently truncates (silent failures are hardest to debug) */
 export declare const MAX_SCAN = 10000;
 /**
- * 一次取回全部笔记（巡检 / 做梦 / 首页用），并明确「有没有扫全」。
+ * Fetch all notes at once (lint / dream / home) and state clearly whether scan completed.
  *
- * 取 `limit + 1` 条：刚好等于 limit 时不能判断是不是触顶，多取一条才分得出
- * 「库里正好 10 000 篇」和「还有第 10 001 篇」。字段用 LEAN_TEMPLATE：
- * 10k 实测 JSON 17.2 MB / 2.3 s，精简格式约 2 MB / 2.6 s，少 8 倍字节。
- * `warnings` 见 `zk()`。
+ * Fetch `limit + 1`: exactly limit cannot prove cap; one extra distinguishes
+ * "exactly 10,000 notes" from "there is a 10,001st". Uses LEAN_TEMPLATE:
+ * 10k measured JSON 17.2 MB / 2.3 s, lean ~2 MB / 2.6 s, 8x fewer bytes.
+ * `warnings` see `zk()`.
  */
 export declare function scanNotes(cfg: Config, opts?: {
     includeArchived?: boolean;
@@ -280,116 +280,116 @@ export declare function scanNotes(cfg: Config, opts?: {
     warnings?: string[];
     sort?: string;
 }, signal?: AbortSignal): Promise<NoteScanResult>;
-/** 旧入口：只要笔记。需要三态（lint / dream / 首页）用 `scanNotes`。 */
+/** Legacy entry returning notes only. Use `scanNotes` when tri-state is needed (lint / dream / home). */
 export declare function allNotes(cfg: Config, opts?: {
     includeArchived?: boolean;
     limit?: number;
     warnings?: string[];
 }, signal?: AbortSignal): Promise<NoteRecord[]>;
 /**
- * zk 自带的布尔过滤器（比在 JS 里重算更贴近 zk 的定义）。
- * `--missing-backlink` 只当**候选集**用（lint 的大库路径）：它的原义是「至少一条单向链接」，
- * 日记天然是出边，直接报出来只会把日记提过的每篇笔记都挂上去 —— 后续还要按来源逐篇反查、
- * 剔掉日记与已经回链的来源。别把这个 flag 的输出直接当结果。
+ * zk's built-in boolean filters (closer to zk's definition than recomputing in JS).
+ * `--missing-backlink` is only a **candidate set** (lint large-library path): it means "at least one one-way link",
+ * and journals naturally have outgoing links; reporting directly would list every note ever mentioned by a journal —
+ * then reverse queries per source must drop journals and sources that already link back. Never use directly as results.
  */
 export type FlagFilter = '--orphan' | '--tagless' | '--broken-links' | '--missing-backlink';
-/** 过滤器扫描结果：paths 触到 MAX_SCAN 时，completeness = partial（清单可能少） */
+/** Filter scan result: when paths hit MAX_SCAN, completeness = partial (list may be short) */
 export interface FlagScanResult {
     paths: string[];
     completeness: Completeness;
     scanned: number;
 }
 /**
- * 用 zk 的过滤器挑笔记，只取**绝对路径**。
- * 别用 `{{path}}`：它相对 cwd，换个工作目录就变成 `../../tmp/...`（同款坑）。
- * 一类过滤器一次进程，不要按笔记逐条跑；取 MAX_SCAN + 1 条才能区分「正好 10 000」与「还有更多」。
+ * Pick notes with zk filters, fetch **absolute paths** only.
+ * Never `{{path}}`: it is cwd-relative and becomes `../../tmp/...` in another cwd (same pitfall).
+ * One process per filter kind, never per note; fetch MAX_SCAN + 1 to distinguish "exactly 10,000" from "more exist".
  */
 export declare function scanNotesWithFlag(cfg: Config, flag: FlagFilter, signal?: AbortSignal): Promise<FlagScanResult>;
 export interface GraphEdge {
     sourcePath: string;
     targetPath: string;
     /**
-     * 链接所在 snippet 块在源文件 rawContent 里的起点。
-     * **是 UTF-8 字节偏移，不是字符下标**（中文按 3 字节算）；zk graph 没给时是 -1。
+     * Start of the snippet block in source rawContent.
+     * **UTF-8 byte offset, not character index** (CJK counts 3 bytes); -1 when zk graph omits it.
      */
     snippetStart: number;
 }
 /**
- * `zk graph` 的 `--limit` 上限。注意它限的是**笔记载入数**（`zk graph --help`：`Limit the number of notes found`），
- * 不是边数 —— 实测 1 个来源 + 6 个目标、`--limit 3` 只回 2 条边。边集不完整的后果是**误报**，见 `graphEdges`。
+ * `zk graph` `--limit` cap. It limits **notes loaded** (`zk graph --help`: `Limit the number of notes found`),
+ * not edges — measured 1 source + 6 targets with `--limit 3` returns only 2 edges. Incomplete edges cause **false positives**; see `graphEdges`.
  */
 export declare const MAX_GRAPH_NOTES = 10000;
 export interface GraphEdges {
     edges: GraphEdge[];
-    /** true = 参与建图的笔记载入数触到 `limit`，边集可能不完整：缺了回链边会把双向误判成单向 */
+    /** true = notes loaded for graph hit `limit`, edge set may be incomplete: missing backlink edge misreads mutual as one-way */
     truncated: boolean;
-    /** 三态：unknown = 老 zk 没给 notes 数组，连「有没有触顶」都判断不了 */
+    /** Tri-state: unknown = old zk lacks notes array and cannot even tell whether capped */
     completeness: Completeness;
 }
 /**
- * 全部双链边（一次 `zk graph`）。路径是**笔记本相对**的，按路径比对，不缓存 targetId（id 会变）。
+ * All wiki link edges (one `zk graph`). Paths are **notebook-relative**, compared by path, targetId not cached (ids change).
  *
- * `truncated` 必须往上报：`--limit` 到顶时 zk 不报错，少掉的那条边如果正好是回链，
- * S→X 就会被算成单向 —— 这是整个巡检里唯一能产生**误报**的截断（笔记扫描到顶只会漏报）。
+ * `truncated` must propagate: zk does not error on `--limit`, and if the missing edge is a backlink,
+ * S→X is misread as one-way — the only truncation in lint that causes **false positives** (note scan cap only misses).
  *
- * 判定以 JSON 里的 `notes` 数组长度为准（就是实际载入的笔记数，`--limit 3` → 3）。只数边里出现过的
- * 笔记会漏：链接稀疏时两端的笔记可能一篇都没载入，一条边都不返回，`nodes.size` 恒为 0（`--limit 3` 实测
- * 0 条边）。`notes` 缺失（老版本 zk）时才退回按边里的笔记数判断。
+ * Judge by JSON `notes` array length (notes actually loaded, `--limit 3` → 3). Counting only nodes in edges misses:
+ * with sparse links neither endpoint may load and zero edges return, `nodes.size` stays 0 (`--limit 3` measured 0 edges).
+ * Only fall back to edge node count when `notes` is absent (old zk).
  */
 export declare function graphEdges(cfg: Config, signal?: AbortSignal, opts?: {
     includeArchived?: boolean;
     limit?: number;
 }): Promise<GraphEdges>;
 /**
- * 全图预算的默认值（篇数）：真正生效的是配置 `graphBudgetNotes`（默认取它）。
+ * Default full-graph budget (notes): config `graphBudgetNotes` takes precedence (defaults to this).
  *
- * 实测：1k / 0 链 0.45 s，10k / 1 链 26–31 s / 17 MB；成本随链接数线性涨
- * （6.6 s + 26 ms × 链接数），真实库 2–5 链/篇时 10k 会超过 60 s 超时。
- * 超过这个数就不要再调 `graphEdges`：改按篇反查（`backlinksOf` / `outlinksOf`），
- * 读不到就显式报 partial，别拿「返回了结果」冒充完整。
+ * Measured: 1k / 0 links 0.45 s, 10k / 1 link 26–31 s / 17 MB; cost grows linearly with links
+ * (6.6 s + 26 ms × links); real vaults with 2–5 links/note exceed 60 s at 10k.
+ * Above this do not call `graphEdges`: use per-note reverse queries (`backlinksOf` / `outlinksOf`),
+ * report partial explicitly, never pass "returned results" off as complete.
  */
 export declare const GRAPH_BUDGET_NOTES = 2000;
-/** 按篇反查的默认上限：够显示用；改写链接的调用方自己传更大的限制 */
+/** Default per-note query cap: enough for display; link-rewriting callers pass a larger limit */
 export declare const MAX_LINK_NOTES = 200;
 export interface LinkedNotes {
     notes: NoteRecord[];
-    /** true = 命中触到 limit（三态里的 partial，不是「只有这些」） */
+    /** true = hits hit limit (partial in tri-state, not "only these") */
     truncated: boolean;
-    /** complete = 全部命中；partial = 触到 limit */
+    /** complete = all hits; partial = limit hit */
     completeness: Completeness;
     /**
-     * 只有 `keepContent` 时才给：path → 原文。
-     * 这些字节本来就在 `--format json` 的传输里，留着是为了让 `zk_walk` 说清「这条边为什么存在」，
-     * 不额外起进程、不额外读盘。
+     * Only with `keepContent`: path → raw text.
+     * These bytes are already in `--format json` transfer; kept so `zk_walk` explains "why this edge exists",
+     * with no extra process or disk read.
      */
     contents?: Map<string, string>;
 }
-/** 谁链到这篇（入链 / 反链）。路径是笔记本相对的；目标不存在时返回空，不返回全库 */
+/** Who links to this note (backlinks). Paths are notebook-relative; missing target returns empty, never whole library */
 export declare function backlinksOf(cfg: Config, rel: string, opts?: {
     limit?: number;
     includeArchived?: boolean;
     keepContent?: boolean;
 }, signal?: AbortSignal): Promise<LinkedNotes>;
-/** 这篇链到了谁（出链）。同上：目标不存在时返回空 */
+/** Who this note links to (outlinks). Same: missing target returns empty */
 export declare function outlinksOf(cfg: Config, rel: string, opts?: {
     limit?: number;
     includeArchived?: boolean;
     keepContent?: boolean;
 }, signal?: AbortSignal): Promise<LinkedNotes>;
-/** 走的方向：`in` = 谁链到我（反链），`out` = 我链到谁（出链）；`both` = 各查一次 */
+/** Direction: `in` = who links to me, `out` = whom I link to; `both` = query each once */
 export type WalkDirection = 'both' | 'in' | 'out';
-/** 邻居的方向（`both` 时按 in 先 out 后合并，同一篇只出一次） */
+/** Neighbor direction (`both` merges in then out; each note appears once) */
 export type WalkRelation = 'in' | 'out';
 export interface WalkNeighbor {
     title: string;
     path: string;
     absPath: string;
     relation: WalkRelation;
-    /** 摘要（不回显全文：全文仍交宿主 read） */
+    /** Summary (full text not echoed: host read still handles that) */
     lead: string;
-    /** 这条边所在的 `##` / `###` 小节；找不到就是空串 */
+    /** `##` / `###` section containing this edge; empty string if none */
     section?: string;
-    /** 这条边的那一行（压空白、截 160 码点）：没有它，八条边长得一模一样 */
+    /** The edge's line (whitespace collapsed, 160 code points): without it eight edges look identical */
     linkLine?: string;
 }
 export interface WalkSeed {
@@ -398,45 +398,45 @@ export interface WalkSeed {
     absPath: string;
 }
 export interface WalkResult {
-    /** 种子解析失败（不存在 / 标题与 id 都不精确匹配）时为 null，结果为空 —— 不退回「全库」 */
+    /** null when seed unresolved (missing / no exact title or id match), results empty — never fall back to whole library */
     seed: WalkSeed | null;
     notes: WalkNeighbor[];
-    /** true = 任一方向触到 limit（三态里的 partial，不是「只有这些」） */
+    /** true = either direction hit limit (partial in tri-state, not "only these") */
     truncated: boolean;
-    /** 只有 complete / partial：`linkedNotes` 没有产生 unknown 的路径，不谎称三态（类型也钳住） */
+    /** Only complete / partial: `linkedNotes` has no unknown path; do not fake tri-state (type clamped too) */
     completeness: 'complete' | 'partial';
 }
 /**
- * 笔记引用解析（严格）：路径 / `[[路径]]` 只看磁盘（0 个子进程）；标题 / `[[id]]`
- * 走一次 `zk list -M exact`（1 个子进程）。
+ * Strict note reference resolution: path / `[[path]]` checks disk only (0 child processes); title / `[[id]]`
+ * runs one `zk list -M exact` (1 child process).
  *
- * **不做全文检索兜底**：路径写错 / 标题不存在就是没找到，绝不拿检索 top1 冒充目标。
- * 真机事故里 `[[notes/concepts/转发等于转嫁理解成本]]` 指向一个还不存在的文件，
- * 旧的 `findNote` 退回全文检索，把它静默链到了 `1017提升空间`，`linkNotes` 还报成功。
- * 所以「写进库里的引用」（双链、替代笔记、走图种子）都必须走这个入口。
+ * **No full-text fallback**: wrong path / missing title means not found; never pass off search top1 as target.
+ * Real incident: `[[notes/concepts/...]]` pointed to a nonexistent file and old `findNote` fell back to full-text search,
+ * silently linking it to an unrelated note while `linkNotes` reported success.
+ * So "references written into the vault" (wiki links, replacement notes, graph walk seeds) must use this entry.
  *
- * 为什么不用「全库扫描 + resolveWikiTarget」：10k 上那是一整趟 `zk list`（约 2.6 s / 2 MB），
- * 会把单种子 1 跳从 2 个进程抬到 3 个，与 R8 的成本口径不符。
- * `-M exact` 实测能命中 frontmatter 的 id 与标题，但它是「逐词精确」而不是「整串相等」
- * （`记忆预算` 会同时命中 `记忆预算的另一篇`），所以拿到候选后还要在 JS 里比对一次
- * id / 标题 / 文件名，对不上就当没找到 —— 不拿第一个命中冒充种子。
+ * Why not "full scan + resolveWikiTarget": on 10k that is a full `zk list` (~2.6 s / 2 MB),
+ * raising single-seed one-hop from 2 processes to 3, violating R8 cost.
+ * `-M exact` matches frontmatter id and title, but it is per-word not whole-string exact
+ * (`memory budget` also hits `memory budget another note`), so candidates are compared again in JS
+ * on id / title / filename; mismatch means not found — never use first hit as seed.
  */
 export declare function resolveNoteRef(cfg: Config, raw: string, opts?: {
     includeArchived?: boolean;
     allowExcluded?: boolean;
 }, signal?: AbortSignal): Promise<WalkSeed | null>;
 /**
- * R8：从一篇种子出发走一跳（按篇反查，不建全图）。
+ * R8: walk one hop from a seed (per-note queries, no full graph).
  *
- * 成本：路径种子 = `both` 2 个子进程（backlinksOf + outlinksOf，10k 实测见 docs/bench-baseline.md）；
- * 标题 / id 种子再加一次 `-M exact` 解析（共 3 个）。`limit` 硬钳 `MAX_LINK_NOTES` = 200，
- * 不用 `MAX_SCAN` —— 后者配合 `--format json` 会吐 17 MB，等于把全图成本放回来。
- * 默认排除 archive / raw / meta（与 `excludedNames` 同口径）：邻居与**种子**两侧都过滤，
- * 不能只过滤一侧。
+ * Cost: path seed = `both` 2 child processes (backlinksOf + outlinksOf; 10k measured in docs/bench-baseline.md);
+ * title / id seed adds one `-M exact` resolution (3 total). `limit` hard-clamped to `MAX_LINK_NOTES` = 200,
+ * not `MAX_SCAN` — that with `--format json` emits 17 MB, bringing back full-graph cost.
+ * Excludes archive / raw / meta by default (same rule as `excludedNames`): both neighbors and **seed** filtered,
+ * never one side only.
  *
- * 每条邻居多带 `section` / `linkLine`（那条边所在的小节与那一行）：
- * 入链用邻居 JSON 里已经在传输的 `rawContent`，出链读一次种子文件 —— 两边都是 **0 个额外子进程**。
- * 没有这两个字段，`lead` 对同一篇种子的所有出链是同一段文字，等于只给了 8 个标题。
+ * Each neighbor carries `section` / `linkLine` (edge section and line):
+ * inbound uses neighbor JSON's already-transferred `rawContent`, outbound reads seed file once — **0 extra child processes** either way.
+ * Without these fields `lead` is the same text for every outlink of a seed, giving only 8 titles.
  */
 export declare function walkFrom(cfg: Config, opts: {
     seed: string;
@@ -444,123 +444,122 @@ export declare function walkFrom(cfg: Config, opts: {
     limit?: number;
     includeArchived?: boolean;
 }, signal?: AbortSignal): Promise<WalkResult>;
-/** 过滤透传参数：把会破坏不变量的 flag 连同它的值一起丢掉，其余原样保留 */
+/** Sanitize passthrough args: drop invariant-breaking flags with their values, keep the rest untouched */
 export declare function sanitizeListArgs(argv: string[]): string[];
 /**
- * `zk list` 的透传入口（人终端用）。排除项与 format 在这里注入，不交给调用方。
+ * `zk list` passthrough entry (human CLI). Exclusions and format injected here, not by callers.
  *
- * 0 命中且给了 `-m` 时退回正则（`-M re`）：FTS5 不切中文，不兜底的话
- * `query -m 中文短语` 会静默返回空（和 searchNotes 同一个坑）。
- * 用户自己写了 `-M` 就尊重用户的选择，不覆盖。
+ * Zero hits with `-m` falls back to regex (`-M re`): FTS5 does not split CJK; without fallback
+ * `query -m CJK phrase` silently returns empty (same pitfall as searchNotes).
+ * If the user supplied `-M`, respect it and do not override.
  */
 export declare function queryNotes(cfg: Config, argv: string[], signal?: AbortSignal): Promise<NoteRecord[]>;
-/** 路径 → 绝对路径；出笔记本直接拒绝 */
+/** Path → absolute path; outside notebook rejected */
 export declare function absPathOf(cfg: Config, p: string): string;
 export declare function relPathOf(cfg: Config, abs: string): string;
 /**
- * archive/ 只放 `supersede` 搬进去的旧结论：新建写进去不会报错，
- * 但 archive 在 excludedNames 里 —— 笔记会从检索、统计、反链里全部消失。
- * 只有 supersede 能往 archive 里搬：`zk_rename` 改名进 archive 是另一条既有守卫
- * （见 renameNote），这里只拦「新建」。
+ * archive/ only holds old conclusions moved by `supersede`: creating there does not error,
+ * but archive is in excludedNames — the note vanishes from search, stats, and backlinks.
+ * Only supersede writes archive: `zk_rename` into archive has its own guard (see renameNote); here block "create" only.
  */
 export declare function assertNotArchiveCreate(cfg: Config, rel: string): void;
 export interface NoteDoc extends NoteRecord {
     content: string;
     chars: number;
 }
-/** 按路径读一篇（路径可以是相对笔记本的，也可以是笔记本内的绝对路径） */
+/** Read one note by path (notebook-relative or absolute inside notebook) */
 export declare function readNote(cfg: Config, p: string, signal?: AbortSignal): Promise<NoteDoc>;
 /**
- * 按路径或搜索词找一篇（只读展示用）。
+ * Find one note by path or query (read-only display).
  *
- * 路径形态（含 `/` 或带后缀）只认磁盘：文件不在就是 null，**不退回全文检索** ——
- * 那会让「路径写错」静默变成「展示另一篇」，和错链是同一个坑（见 resolveNoteRef）。
- * 双链写的是不带后缀的 stem，所以路径形态补一次 `.md` 再找。
- * 标题 / 关键词形态照旧走检索：这是 `show --query` 的模糊入口。
+ * Path form (contains `/` or extension) checks disk only: missing file returns null, **no full-text fallback** —
+ * that would turn "wrong path" silently into "show another note", same pitfall as wrong links (see resolveNoteRef).
+ * Wiki links use extensionless stems, so path form tries adding `.md` once.
+ * Title / keyword form still searches: this is `show --query`'s fuzzy entry.
  */
 export declare function findNote(cfg: Config, query: string, signal?: AbortSignal): Promise<NoteDoc | null>;
 export interface NewNoteInput {
     title: string;
     content?: string;
-    /** 一句话摘要：填进模板的 `## Summary`（正文里已经写了这一节就不动） */
+    /** One-sentence summary: fills template `## Summary` (untouched if body already wrote that section) */
     summary?: string;
     dir?: string;
     group?: string;
-    /** 文件名（不含扩展名，只允许 basename）；不给就由 zk 按标题生成（layered 下是拼音 slug） */
+    /** Filename (no extension, basename only); omitted lets zk generate from title (pinyin slug in layered) */
     name?: string;
-    /** frontmatter 的 type（走 `--extra type=`，模板里是 `{{extra.type}}`） */
+    /** frontmatter type (via `--extra type=`, template uses `{{extra.type}}`) */
     type?: string;
-    /** frontmatter 的 authority（走 `--extra authority=`） */
+    /** frontmatter authority (via `--extra authority=`) */
     authority?: string;
     /**
-     * 标签：模板有 frontmatter `tags` 格就并进那一格（zk 同样索引它），没有这一格才退回正文 hashtag 行。
-     * 一份真相 —— 以前无论模板长什么样都往正文追加，frontmatter 的 `tags: []` 永远空着，得手工补。
+     * Tags: if template has frontmatter `tags` field merge into it (zk indexes it too); otherwise fall back to body hashtag line.
+     * One source of truth — previously appended to body regardless of template, leaving frontmatter `tags: []` empty.
      */
     tags?: string[];
     /**
-     * 标题 / 文件名撞上已有笔记时怎么办。
-     * `error`（默认）= 抛错；`skip` = 不建、把已有那篇当结果返回（`created: false`），
-     * 让 PTC 里的循环写不用 try/catch 也能一条条跑完。
+     * What to do when title / filename collides with an existing note.
+     * `error` (default) = throw; `skip` = do not create, return existing note as result (`created: false`),
+     * so batch loops in PTC can continue without try/catch.
      */
     onConflict?: 'error' | 'skip';
 }
 export interface NewNoteResult {
-    /** 这次是否真的新建了；`false` = `onConflict: 'skip'` 撞上已有笔记，其余字段描述那篇已有的 */
+    /** Whether a note was actually created; `false` = `onConflict: 'skip'` hit existing note, other fields describe it */
     created: boolean;
     path: string;
     absPath: string;
     title: string;
-    /** 归档里的同名旧结论（建之前那次全库扫描顺带算出来的，不再额外跑一次 zk） */
+    /** Same-title old conclusions in archive (computed in pre-create full scan, no extra zk run) */
     archived: ArchivedTitleHit[];
-    /** 同目录下标题相似的已有笔记（P2）：只提示，不阻断；归档不参与，归一化后全等的也不重复报 */
+    /** Similar titles in same dir (P2): hint only, never blocks; archive excluded, exact normalized matches not repeated */
     similar: SimilarCandidate[];
     /**
-     * 近义标签（P0）：入参标签与库里已有的标签只差大小写、或互为包含时给出候选。
-     * 只提示、不阻断、不自动改 —— 「新标签」本身是正常写作，只有确定可判的近义才值得一条告警。
-     * `input` 是本次写入的那个标签，`tag` 是库里已有的近义标签。
+     * Similar tags (P0): candidates when input tag differs from existing tags only by case or containment.
+     * Hint only, never blocks or edits — a "new tag" is normal writing; only certain similarity deserves a warning.
+     * `input` is the written tag; `tag` is the existing similar tag.
      */
     tagHints: Array<TagHit & {
         input: string;
     }>;
-    /** summary 是否真的写进了文件（false = 没给、正文里已有 Summary，或收尾失败；后两种看 summaryWarning） */
+    /** Whether summary was actually written (false = omitted, body already has Summary, or cleanup failed; latter two see summaryWarning) */
     summaryApplied: boolean;
-    /** 给了 summary 却没写进去的原因；笔记本身已经建好，不影响调用方继续用 */
+    /** Why summary was not written; note itself exists and callers may continue */
     summaryWarning?: string;
     /**
-     * 模板内容槽空着的标题（Content / Key claims / Quotes）：`mergeTemplateSlots` 之后仍空着的漏网槽。
-     * 正常写入应当为空数组；非空说明排版还有噪声（只提示、不改正文）。
+     * Template content slot headings left empty (Content / Key claims / Quotes) after `mergeTemplateSlots`.
+     * Normal creation yields empty array; non-empty means formatting noise remains (hint only, body untouched).
      */
     emptyTemplateSections: string[];
-    /** 正文里重复出现、被并进模板槽的标题（`## Summary` 写了两份时记第二份） */
+    /** Duplicate headings merged into template slots (records second copy when `## Summary` written twice) */
     mergedSlots: string[];
-    /** 内容搬走后仍空着、被删掉的模板内容槽标题（Content / Key claims / Quotes） */
+    /** Template content slot headings deleted after content moved (Content / Key claims / Quotes) */
     droppedSlots: string[];
-    /** 最终文件里的二级小节标题（按出现顺序），用来核对落盘形状，省一次 read */
+    /** Final file's level-2 headings in order, to verify shape without another read */
     sections: string[];
-    /** frontmatter 里的稳定 ID（老模板没有的话是空串） */
+    /** Stable ID in frontmatter (empty string for old templates) */
     id: string;
 }
-/** 全库扫描（建笔记之前那一次）：默认走 allNotes（含归档），测试可注入一个会失败的版本 */
+/** Full-library scan (before creating): defaults to allNotes (incl. archive); tests may inject failing version */
 export type NoteScan = (cfg: Config, signal?: AbortSignal) => Promise<NoteRecord[]>;
 /**
- * 稳定 ID：10 位十六进制短随机串（40 bit，10⁴ 篇库的碰撞概率可忽略）。
- * 纯小写 hex，不会与路径 / `.md` 后缀 / 中文标题撞形，`[[id]]` 才认得出来。
+ * Stable ID: 10 hex chars random (40 bit, negligible collision at 10⁴ notes).
+ * Lowercase hex only; never collides with path / `.md` suffix / CJK titles, recognizable as `[[id]]`.
  */
 export declare function newNoteId(): string;
 /**
- * 用 zk new 建一篇（正文走 stdin → 模板里的 {{content}}）。
+ * Create a note with zk new (body via stdin → template {{content}}).
  *
- * 撞名：`zk new` 遇到同名文件时 exit 0、**内容不写**、只回显路径 —— 不查就会静默丢内容。
- * 所以在建之前拍一张目录快照，建完发现文件名本来就有，直接报错（先写入的内容一个字没动，可以放心重试）。
+ * Name collision: `zk new` on existing filename exits 0, **writes no content**, only echoes path — unchecked, content is silently lost.
+ * So snapshot the directory before creating; if filename existed, throw (original content untouched, safe to retry).
  */
 export declare function createNote(cfg: Config, input: NewNoteInput, signal?: AbortSignal, scan?: NoteScan): Promise<NewNoteResult>;
 export interface ArchivedTitleHit {
     path: string;
     title: string;
-    /** supersede 时写下的原因；老笔记没写过就是空串 */
+    /** Reason recorded by supersede; empty string for old notes */
     reason: string;
 }
-/** 笔记本相对路径是否在归档目录下（supersede 会把文件搬进去，路径保持不变） */
+/** Whether notebook-relative path is under archive (supersede moves files there keeping path) */
 export declare function inArchive(cfg: Config, rel: string): boolean;
 export interface AppendResult {
     path: string;
@@ -568,47 +567,47 @@ export interface AppendResult {
     bytes: number;
 }
 /**
- * 15.6：从正文取一句话摘要，只读不改。
- * frontmatter 的 `summary` 标量优先；否则读 `## Summary` 一节，取到下一个同级 / 更高级标题之前，
- * 首段压空白、截到 240 字。没有这一节 / 读不到就返回空串（老笔记不假装有摘要）。
+ * 15.6: extract a one-sentence summary from body, read-only.
+ * frontmatter `summary` scalar first; otherwise read `## Summary` section up to next same-or-higher heading,
+ * collapse whitespace, truncate to 240 chars. Missing / unreadable section returns empty string (old notes have no fake summary).
  */
 export declare function summarizeContent(content: string): string;
 /**
- * 15.6：给一批**已可见**的命中补 `summary`。逐条 `readFileSync` 是本地文件 IO、不是子进程，
- * 不改 LEAN 模板、不落索引、不给全库扫描用 —— 只挂在检索结果的出口（O(limit)）。
- * 已有非空 summary 的行直接跳过，避免只读视图对同一批结果重复读盘。
+ * 15.6: fill `summary` for **visible** hits only. Per-note `readFileSync` is local file IO, not a child process,
+ * does not change LEAN template or index, not used by full scans — hooked only at search result exit (O(limit)).
+ * Non-empty summary skipped, avoiding repeated disk reads in read-only view.
  */
 export declare function attachSummaries(cfg: Config, notes: NoteRecord[]): NoteRecord[];
 /**
- * 把一句话摘要填进 `## Summary`。
+ * Fill a one-sentence summary into `## Summary`.
  *
- * 模板里这一节天生是空的，之前没有任何写入路径能填它 —— `{{content}}` 落在 `## Content` 下面，
- * 摘要只能靠人事后手写。这里补上落点，三种情况：
- *   · 有空着的 `## Summary`（模板）→ 填进去；
- *   · 没有这一节（flat 的笔记只有 `# 标题`）→ 在一级标题下面补一节；
- *   · 已经有内容（正文自己写了 Summary）→ 一个字不动，返回 applied=false 让调用方去提醒。
+ * This section starts empty in templates and had no write path — `{{content}}` sits below `## Content`,
+ * summary was manual. This adds the target in three cases:
+ *   · Empty `## Summary` (template) → fill it;
+ *   · Section absent (flat note has only `# Title`) → add section under level-1 heading;
+ *   · Already has content (body wrote Summary) → touch nothing, return applied=false for caller warning.
  *
- * 这里只填不删：正文里重复的 `## Content` / `## Summary` 交给 `mergeTemplateSlots`（`createNote` 收尾）
- * 并进模板槽，不在这一个函数里动正文。
+ * Fill only, never delete: duplicate `## Content` / `## Summary` go to `mergeTemplateSlots` (`createNote` cleanup),
+ * not this function.
  */
 export declare function fillSummary(content: string, summary: string): {
     text: string;
     applied: boolean;
 };
 /**
- * 往一篇笔记追加（自动补空行；可选先写一个二级标题）。
+ * Append to a note (blank lines added; optional level-2 heading first).
  *
- * `section` 给了且笔记里有这一节时，追加到该节末尾，标题降为三级 —— 日记模板的
- * `## Events` 是正文位置，同级的 `## HH:MM` 会把条目顶成兄弟小节，反而落到
- * `## Loose ends` 之后。没有这一节（flat 日记 / 用户自定义日记）就仍旧追加到末尾。
+ * When `section` is given and present, append at that section's end with heading demoted to level 3 — journal template's
+ * `## Events` is body position; a sibling `## HH:MM` would become a sibling section and land after
+ * `## Loose ends`. When absent (flat journal / custom journal), append at file end as before.
  */
 export declare function appendToNote(cfg: Config, p: string, text: string, opts?: {
     heading?: string;
     section?: string;
 }): AppendResult;
 /**
- * 确保「今天的日记」存在，返回它的路径。
- * created 用目录快照判断（zk 的日期模板不让我们预先算文件名，但可以对比前后）。
+ * Ensure "today's journal" exists and return its path.
+ * created detected by directory snapshot (zk date template prevents predicting filename, but before/after compare works).
  */
 export declare function ensureDailyNote(cfg: Config, opts?: {
     date?: string;
@@ -618,11 +617,11 @@ export declare function ensureDailyNote(cfg: Config, opts?: {
     created: boolean;
 }>;
 /**
- * 往日记里追加一段（layered 模板写进 `## Events` 的 `### HH:MM`，
- * flat 模板仍是文件末尾的 `## HH:MM`）
+ * Append an entry to a journal (layered template writes `### HH:MM` inside `## Events`;
+ * flat template still appends `## HH:MM` at file end)
  */
 export declare function appendDaily(cfg: Config, p: string, entry: string, now?: Date): AppendResult;
-/** 相对笔记本、去掉扩展名的路径 —— 也就是 zk 双链里写的那一段 */
+/** Notebook-relative path without extension — the part written in zk wiki links */
 export declare function linkStemOf(cfg: Config, abs: string): string;
 export interface LinkResult {
     from: string;
@@ -630,51 +629,51 @@ export interface LinkResult {
     link: string;
     added: boolean;
 }
-/** 在 from 里加一条指向 to 的 wiki 双链（重复就跳过） */
+/** Add a wiki link from from to to (skip if duplicate) */
 export declare function linkNotes(cfg: Config, fromPath: string, target: string, signal?: AbortSignal): Promise<LinkResult>;
 export interface NotebookStats {
     notes: number;
     tags: number;
     brokenLinks: number;
     orphans: number;
-    /** archive/ 下的笔记数（和检索同一口径：以索引为准，解析不了 frontmatter 的文件不算） */
+    /** Notes under archive/ (same rule as search: index-based, unparseable frontmatter excluded) */
     archived: number;
-    /** frontmatter status: superseded 的笔记数（含已归档的，以及手工标了但没搬的） */
+    /** Notes with frontmatter status: superseded (including archived and manually marked but unmoved) */
     superseded: number;
-    /** 顶层目录分布：`notes` → 12 篇；根目录文件记作 `.`；不含 archive */
+    /** Top-level directory distribution: `notes` → 12 notes; root files as `.`; excludes archive */
     byDir: Array<{
         dir: string;
         count: number;
     }>;
-    /** 出现最多的前 10 个标签（同数按字母序） */
+    /** Top 10 most frequent tags (alphabetical on ties) */
     byTag: Array<{
         tag: string;
         count: number;
     }>;
-    /** 统计是否覆盖全库：partial = 触到 MAX_SCAN，数字是下限 */
+    /** Whether stats cover full library: partial = hit MAX_SCAN, numbers are lower bounds */
     completeness: Completeness;
-    /** 本次扫描上限（MAX_SCAN） */
+    /** Scan limit for this run (MAX_SCAN) */
     scanLimit: number;
 }
 export declare function notebookStats(cfg: Config, signal?: AbortSignal): Promise<NotebookStats>;
 /**
- * 显式重建（设置页「重建索引」/ `zk-kit index`）：走建库预算（30 min），不再 120 s 杀掉。
- * 进程内已有后台建库时直接等它；跨进程先抢 `dsh-index.lock`，抢不到就不起第二个 zk 进程
- * （并发两个只会撞 SQLite 写锁）。`lockWaitMs` 只给显式重建用：写路径（refreshIndexQuietly）
- * 不应该把自己卡在别人的建库上。
- * 锁建不出来（权限 / 磁盘）时退回旧行为直接建：显式重建不能因为拿不到锁而失败。
+ * Explicit rebuild (settings "Rebuild index" / `zk-kit index`): uses build budget (30 min), no 120 s kill.
+ * If in-process background build exists, wait for it; cross-process acquire `dsh-index.lock` first, never start a second zk process
+ * (concurrent ones only collide on SQLite write lock). `lockWaitMs` only for explicit rebuild: write path (refreshIndexQuietly)
+ * should not block itself on someone else's build.
+ * If lock cannot be created (permissions / disk), fall back to direct build: explicit rebuild must not fail on lock acquisition.
  */
 export declare function indexNotebook(cfg: Config, signal?: AbortSignal, opts?: {
     lockWaitMs?: number;
 }): Promise<void>;
 export interface SupersedeOptions {
-    /** 要废弃的笔记（相对路径） */
+    /** Note to retire (relative path) */
     path: string;
-    /** 替代它的笔记（相对路径或标题）；不给 = 只是废弃，没有接班人 */
+    /** Replacement note (relative path or title); omitted = retire with no successor */
     by?: string;
-    /** 为什么废弃（一句话；写进归档 frontmatter 的 supersede-reason，查重时会带出来） */
+    /** Why retired (one sentence; written to archive frontmatter supersede-reason, surfaced on duplicate checks) */
     reason?: string;
-    /** 默认 true：只出清单，不动文件 */
+    /** Default true: list only, no file changes */
     dryRun?: boolean;
 }
 export interface SupersedeRewrite {
@@ -684,35 +683,35 @@ export interface SupersedeRewrite {
 export interface SupersedeResult {
     dryRun: boolean;
     performed: boolean;
-    /** 之前就已经是 superseded（重放/重复调用）→ 本次什么都没做 */
+    /** Already superseded (replay / duplicate call) → did nothing this run */
     alreadySuperseded: boolean;
     path: string;
-    /** 归档后的相对路径（保留原相对路径） */
+    /** Relative path after archiving (keeps original relative path) */
     archivePath: string;
     supersededBy: string | null;
-    /** 规范化后的废弃原因（单行、≤200 字）；没给就是 null */
+    /** Normalized retirement reason (single line, ≤200 chars); null if omitted */
     reason: string | null;
-    /** 被重写入链的来源笔记 */
+    /** Source notes whose links were rewritten */
     rewrittenLinks: SupersedeRewrite[];
-    /** 图里有入链、但正文里找不到 `[[旧路径]]` 字面量（手写了别的写法）—— 需要人看 */
+    /** Notes with inbound links in graph but no literal `[[old path]]` in body (other syntax) — needs human review */
     missingLinks: string[];
 }
 /**
- * 废弃一篇笔记：标 status → 重写入链 → 搬进 archive/（保留原相对路径）。
+ * Retire a note: mark status → rewrite inbound links → move into archive/ (keeping relative path).
  *
- * 为什么必须重写入链：双链是路径式的，文件一 move 全部入链即断。
- * 顺序：先改入链（指向将来的归档路径）→ 再改自己的 frontmatter → 最后 rename；
- * 正常路径下可重放：第二次调用看到 status 已是 superseded 就直接返回。
- * 例外：frontmatter 已写、rename 失败时，重试会直接返回，需要人工把文件搬进 archive/。
- * 索引不用手动重建（zk 下次运行时自己追平），但调用方不要在同一次里依赖旧 targetId。
+ * Why rewrite links: wiki links are path-based; moving the file breaks every inbound link.
+ * Order: rewrite inbound links (to future archive path) → update own frontmatter → rename;
+ * replayable on normal path: second call sees status superseded and returns directly.
+ * Exception: if frontmatter written but rename fails, retry returns directly; move the file into archive/ manually.
+ * No manual index rebuild (zk catches up next run), but callers must not rely on old targetId in same turn.
  */
 export declare function supersedeNote(cfg: Config, opts: SupersedeOptions, signal?: AbortSignal): Promise<SupersedeResult>;
 export interface RenameOptions {
-    /** 当前相对路径 */
+    /** Current relative path */
     path: string;
-    /** 新相对路径：只给文件名 = 留在原目录；以 / 结尾 = 放进那个目录、保留原文件名 */
+    /** New relative path: filename only = stay in dir; trailing / = move into that dir keeping filename */
     to: string;
-    /** 默认 true：只出清单，不动文件 */
+    /** Default true: list only, no file changes */
     dryRun?: boolean;
 }
 export interface RenameRewrite {
@@ -724,28 +723,28 @@ export interface RenameResult {
     performed: boolean;
     path: string;
     newPath: string;
-    /** 别处被重写的入链（笔记 + 根目录 meta 文件） */
+    /** Inbound links rewritten elsewhere (notes + root meta files) */
     rewrittenLinks: RenameRewrite[];
-    /** 图里有入链、但正文里找不到能识别的写法 —— 需要人看 */
+    /** Inbound links in graph but no recognizable syntax in body — needs human review */
     missingLinks: string[];
-    /** 被改名笔记自己正文里跟着重算的相对链接条数 */
+    /** Count of relative links recalculated in renamed note's own body */
     selfRewritten: number;
 }
 /**
- * 给一篇笔记改名 / 换目录，并把引用它的链接一起改到新路径。
+ * Rename / move a note and rewrite links pointing to it.
  *
- * 顺序：先在内存里算好所有改写（解析用当前磁盘状态，旧文件还在）→ rename → 写回。
- * 入链先改、后搬文件会让「目标还不存在」的中间态出现在磁盘上；反过来则是「入链短暂失效」——
- * 两者都会在进程中途失败时留下半成品，区别只在于重跑时从哪一侧接上。这里选 rename 先行：
- * 文件搬到位之后，剩下的只是文本改写，重复调用不会再搬第二次。
- * 可重放：第二次调用原路径已经不存在，直接报「笔记不存在」。
+ * Order: compute all rewrites in memory (resolution uses current disk, old file still exists) → rename → write back.
+ * Rewriting inbound first then moving leaves "target does not exist yet" intermediate on disk; reverse leaves "links briefly broken" —
+ * both leave partial state on mid-process crash, differing only in how retry reconnects. Rename first is chosen here:
+ * once file is moved, remaining is text rewriting and repeated calls never move again.
+ * Replayable: second call finds old path missing and reports "note not found".
  */
 export declare function renameNote(cfg: Config, opts: RenameOptions, signal?: AbortSignal): Promise<RenameResult>;
 /**
- * 正文标签：返回追加后的正文与**实际追加的那一行**。
+ * Body tags: return updated body and **the line actually appended**.
  *
- * 为什么要返回那一行：建完笔记后如果模板有 frontmatter `tags` 格，标签要搬进那一格，
- * 刚追加的正文行必须精确撤掉（只撤我们自己写的那行，用户正文里的标签行一个字不动）。
+ * Why return that line: after creation, if template has frontmatter `tags` field, tags move there,
+ * and the appended body line must be removed exactly (only our line; existing user tag lines untouched).
  */
 export declare function withTagsDetailed(content: string, tags: string[]): {
     content: string;
@@ -753,14 +752,14 @@ export declare function withTagsDetailed(content: string, tags: string[]): {
 };
 export declare function withTags(content: string, tags: string[]): string;
 /**
- * 中文笔记没打标签的提示：写路径是唯一便宜的修复点。
+ * Warning for untagged CJK notes: write path is the only cheap fix point.
  *
- * 为什么是「没标签」而不是「搜不到」：中文查询已经会并上子串匹配，正文照样找得回来；
- * 真正的代价在下一道门 —— `zk_dream` 的机械门按「无标签」把笔记拒出晋升候选，
- * `zk_stats` 的 byTag 分布里也没有它。标签仍是唯一能确定性筛选的维度。
+ * Why "untagged" not "unsearchable": CJK queries already merge substring matching, so body is still findable;
+ * real cost is the next gate — `zk_dream`'s mechanical gate rejects untagged notes from promotion candidates,
+ * and `zk_stats` byTag distribution omits them. Tags remain the only deterministically filterable dimension.
  *
- * 只提示、不阻断 —— 索引页、临时对照本来就不需要标签；`defaultTags` 非空时也不会走到这里。
- * 判据用最终标签（入参 + 默认值为空）且正文没有 hashtag，避免误报。
+ * Hint only, never blocks — index pages / temporary comparisons need no tags; `defaultTags` non-empty never reaches here.
+ * Criterion uses final tags (input + defaults empty) and no body hashtag, avoiding false positives.
  */
 export declare function taglessCjkWarning(title: string, content: string, tags: string[]): string | null;
 export {};

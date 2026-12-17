@@ -1,118 +1,119 @@
-/** 结构模式：flat = 只有 notes/ + 日记；layered = raw/notes 分类目录/archive + 三套模板 */
+/** Structure mode: flat = only notes/ + journal; layered = raw/notes category dirs/archive + three templates */
 export type Structure = 'flat' | 'layered';
-/** 一个笔记本 = 一条记录：路径 + 它自己的结构模式 */
+/** A notebook = one record: path + its own structure mode */
 export interface NotebookEntry {
-    /** 路径（未解析：空 = <工作区>/zdiary，相对路径按工作区解析） */
+    /** Path (unresolved: empty = <workspace>/zdiary, relative paths resolve against workspace) */
     path: string;
-    /** 这个笔记本的结构模式（目录长什么样是库的属性，不是用户的） */
+    /** This notebook's structure mode (directory layout is a library property, not a user preference) */
     structure: Structure;
 }
 export interface Config {
-    /** 当前笔记本根目录（= notebooks[active].path 解析后；派生，不落盘、不可写） */
+    /** Current notebook root (= resolved notebooks[active].path; derived, not persisted, not writable) */
     notebook: string;
-    /** 全部笔记本：名字 → 记录 */
+    /** All notebooks: name → record */
     notebooks: Record<string, NotebookEntry>;
-    /** 当前笔记本的名字（notebooks 的键） */
+    /** Current notebook name (a key in notebooks) */
     active: string;
-    /** 当前笔记本的结构（= notebooks[active].structure；派生视图，落盘在条目里） */
+    /** Current notebook structure (= notebooks[active].structure; derived view, persisted in the entry) */
     structure: Structure;
-    /** 普通笔记放哪个子目录（相对笔记本） */
+    /** Subdirectory for ordinary notes (relative to notebook) */
     notesDir: string;
-    /** 日记放哪个子目录（相对笔记本） */
+    /** Subdirectory for journal entries (relative to notebook) */
     dailyDir: string;
-    /** zk 配置里的 group 名（日记模板组） */
+    /** Group name in zk config (journal template group) */
     dailyGroup: string;
-    /** 新笔记默认追加的标签（可空） */
+    /** Default tags appended to new notes (may be empty) */
     defaultTags: string[];
-    /** 单次读取上限（字符）：zk-kit read 与 [alias] 工具的输出截断 */
+    /** Single-read limit (characters): truncates zk-kit read and [alias] tool output */
     maxReadChars: number;
     /**
-     * 是否把笔记本 `.zk/config.toml` 的 `[alias]` 注册成 `zk_<名>` 工具。
-     * 默认关：别名是 `$SHELL -c` 执行的任意命令，注册成工具等于把它交到模型手里 ——
-     * 要显式打开（`zk-kit config set aliasTools=true`），不是默认生效。
+     * Whether to register `[alias]` entries from the notebook's `.zk/config.toml` as `zk_<name>` tools.
+     * Off by default: aliases execute arbitrary commands via `$SHELL -c`, registering them gives the model
+     * arbitrary execution — must be explicitly enabled (`zk-kit config set aliasTools=true`), never by default.
      */
     aliasTools: boolean;
-    /** 启动时读取：在支持的宿主上按会话开放内置工具，默认关闭。 */
+    /** Read at startup: expose built-in tools per session on supported hosts; off by default. */
     skillFirst?: boolean;
     /**
-     * 是否记录召回信号 sidecar：`.zk/dsh-recall.json` 只按 path 聚合「哪篇 / 哪天 / 哪类检索命中」，
-     * 不记查询词、不记正文、不上报。默认关：关掉时不读不写，`zk_dream` / `zk_context` 输出与老版一致；
-     * 打开后这份信号才用于 topCited 排序、退役保护、同日淘汰与周审审计流。
+     * Whether to record the recall signal sidecar: `.zk/dsh-recall.json` aggregates only per path
+     * "which note / which day / which search kind hit", never query terms, body text, or reporting.
+     * Off by default: when off it is neither read nor written and `zk_dream` / `zk_context` output matches old versions;
+     * when on, this signal feeds topCited ordering, retirement protection, same-day eviction, and weekly audit streams.
      */
     recallSignal: boolean;
-    /** 注入预算（词）：AGENTS.md + USER.md + MEMORY.md 的总载荷，中文按 2 字 1 词 */
+    /** Injection budget (words): total payload of AGENTS.md + USER.md + MEMORY.md; CJK counts 2 chars = 1 word */
     memoryBudgetWords: number;
-    /** 人格上限（词）：PERSONA.md 上限；超了只告警，不截断 */
+    /** Persona cap (words): limit for PERSONA.md; exceeding warns only, never truncates */
     personaBudgetWords: number;
     /**
-     * 全图统计上限（篇）：库超过这个数时不再建全图 —— zk_dream 跳过入链统计，
-     * zk_lint 的单向链接改按篇反查。默认 2000，0 = 永不建全图。
+     * Full-graph cap (notes): above this, no full graph is built — zk_dream skips inbound citation stats and
+     * zk_lint computes one-way links per note. Default 2000; 0 = never build the full graph.
      */
     graphBudgetNotes: number;
-    /** 归档目录（supersede 后的笔记搬到这里，保留原相对路径） */
+    /** Archive directory (superseded notes move here, keeping their relative path) */
     archiveDir: string;
-    /** 内置 zk 的版本（安装/升级用，不带 v） */
+    /** Managed zk version (for install/upgrade, without v) */
     zkVersion: string;
-    /** 显式指定 zk 可执行文件；留空 = 自动找 */
+    /** Explicit zk executable; empty = auto-detect */
     zkPath: string;
 }
-/** 默认笔记本的名字（老配置迁移过来的那个也叫这个） */
+/** Default notebook name (migrated legacy configs also use this) */
 export declare const DEFAULT_NOTEBOOK_NAME = "default";
-/** 名字合法吗（add / use 前先问，别让非法键进 JSON） */
+/** Whether a name is valid (ask before add / use so invalid keys never enter JSON) */
 export declare function isNotebookName(name: string): boolean;
 export declare const DEFAULTS: Config;
 export declare const CONFIG_KEYS: ReadonlyArray<keyof Config>;
 /**
- * 任意输入 → 合法 Config（永不 throw：设置页传垃圾也只落一个安全值）。
+ * Any input → valid Config (never throws: garbage from settings just produces a safe value).
  *
- * workspace 决定「空路径 / 相对路径」落在哪：工具调用传会话 cwd，其余情况默认进程工作区。
- * 显式写死的绝对路径不受它影响 —— 显式配置优先。
+ * workspace decides where empty / relative paths land: tool calls pass session cwd; otherwise process workspace.
+ * Explicit absolute paths are unaffected — explicit config wins.
  */
 export declare function normalizeConfig(raw: unknown, workspace?: string): Config;
-/** 一个笔记本的解析结果（给 zk_context / 提示注入回显用；路径按 workspace 解析） */
+/** Resolved view of one notebook (for zk_context / prompt injection display; paths resolved against workspace) */
 export interface NotebookInfo {
     name: string;
     path: string;
     structure: Structure;
     active: boolean;
 }
-/** 所有已配置笔记本，保持配置里的顺序；路径规则与 cfg.notebook 一致 */
+/** All configured notebooks in config order; path rules match cfg.notebook */
 export declare function notebookInfos(cfg: Config, workspace?: string): NotebookInfo[];
 /**
- * 读配置（每次现读，除非文件没变：设置页保存后工具下一句就看到新值）。
- * workspace 只在解析「空 / 相对」笔记本路径时用到：工具传会话 cwd，其余情况用进程工作区。
+ * Read config (fresh each time unless the file is unchanged: after settings save, the next tool call sees new values).
+ * workspace is only used to resolve empty / relative notebook paths: tool calls pass session cwd, otherwise process workspace.
  */
 export declare function config(workspace?: string): Config;
 /**
- * 切到某个笔记本（只看不改：不动磁盘、不改配置）。
- * 名字不在 notebooks 里就按空路径算（= 工作区默认位置），调用方自己先校验。
+ * Switch to a notebook (view only: no disk or config changes).
+ * A name not in notebooks is treated as empty path (= workspace default); callers validate first.
  */
 export declare function selectNotebook(cfg: Config, name: string, workspace?: string): Config;
 /**
- * 合并写入（只写白名单键），返回归一化后的完整配置。
+ * Merge-write (whitelisted keys only) and return the normalized full config.
  *
- * 三个派生键各有专门语义，不走通用合并：
- *   · `notebooks`：**整体替换**（删掉某个笔记本就是传回不含它的完整 map）。
- *     同时给了别的派生键也以它为准 —— 设置页整份发回来时那些是上一次的旧值。
- *   · `structure`：只在没给 notebooks 时生效，改的是**当前笔记本**的结构。
- *   · `notebook`：纯派生，patch 里出现直接忽略（改路径用 notebooks；CLI 会拦下并提示）。
+ * The three derived keys have special semantics, not generic merge:
+ *   · `notebooks`: **wholesale replacement** (deleting a notebook means sending the full map without it).
+ *     When other derived keys are also given, this wins — settings sends stale values from when the page opened.
+ *   · `structure`: effective only when notebooks is not given; changes the **current notebook**'s structure.
+ *   · `notebook`: pure derived; ignored in patches (change paths via notebooks; CLI rejects and explains).
  *
- * 并发：读-合并-写整段持 `CFG_LOCK`，多个进程（多开 DSH / CLI / 设置页）不会丢更新。
- * 给了 `expectStamp` 就先核对文件指纹 —— 设置页拿的是打开页面时的配置，
- * 别人刚切过笔记本就 409，而不是把对方的 active 覆盖回去。
+ * Concurrency: read-merge-write holds `CFG_LOCK` so multiple processes (DSH / CLI / settings) never lose updates.
+ * With `expectStamp`, verify the file fingerprint first — settings holds config from page open;
+ * if someone switched notebooks, return 409 instead of overwriting their active.
  */
 export declare function writeConfig(patch: Record<string, unknown>, workspace?: string, opts?: {
     expectStamp?: string;
 }): Config;
-/** 配置文件的当前指纹（设置页用它做乐观并发：GET 拿 stamp，POST 带回） */
+/** Current config file fingerprint (optimistic concurrency for settings: GET returns stamp, POST sends it back) */
 export declare function configStamp(): string;
-/** 设置页保存时发现配置被别处改过 —— 调用方翻成 409 + 最新配置 */
+/** Settings save found config changed elsewhere — caller translates to 409 + latest config */
 export declare class ConfigConflictError extends Error {
     constructor();
 }
 /**
- * archiveDir 从「空目录 / 不存在」改成别的值时被拒。
- * 不是技术限制，是不让「改一个字符串」静默把旧归档放回检索：插件不迁移文件。
+ * Rejected when changing archiveDir away from an empty / nonexistent directory.
+ * Not a technical limit: changing one string must not silently put the old archive back in search; the plugin does not move files.
  */
 export declare class ArchiveDirChangeError extends Error {
     constructor(oldDir: string, newDir: string, absPath: string, count: number);

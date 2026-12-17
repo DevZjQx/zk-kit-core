@@ -1,6 +1,6 @@
 # zk-kit-core
 
-`zk-kit` CLI 和 TypeScript 库可独立使用，提供笔记本初始化、检索、双链、日记和维护操作。CLI 可直接在终端运行。构建需要 Bun，运行需要 Node.js 20+。
+`zk-kit` is a standalone CLI and TypeScript library for notebook initialization, search, wiki links, daily notes, and maintenance. The CLI runs directly in a terminal. Building needs Bun; running needs Node.js 20+.
 
 ```bash
 bun install --frozen-lockfile
@@ -8,28 +8,28 @@ bun run build
 node dist/cli.js --help
 ```
 
-也可以直接安装到用户目录，无需克隆仓库或手动构建：
+You can also install it into your user directory without cloning or building manually:
 
 ```bash
 npm install --global --prefix "$HOME/.local" git+https://github.com/DevZjQx/zk-kit-core.git
 ```
 
-安装后可用 `~/.local/bin/zk-kit` 运行。如果 `~/.local/bin` 尚未加入 `PATH`，将 `export PATH="$HOME/.local/bin:$PATH"` 加入 shell 配置文件并重新打开终端。需要 Node.js 20+ 和 npm。
+After installation run it as `~/.local/bin/zk-kit`. If `~/.local/bin` is not on `PATH` yet, add `export PATH="$HOME/.local/bin:$PATH"` to your shell config and reopen the terminal. Requires Node.js 20+ and npm.
 
-在目标工作区运行以下命令，将 `/path/to/zk-kit-core` 换成仓库的绝对路径。本机没有 `zk` 时，先运行同一脚本的 `install` 子命令。
+Run the following in the target workspace, replacing `/path/to/zk-kit-core` with the repository's absolute path. If `zk` is not installed locally, run the same script's `install` subcommand first.
 
 ```bash
 node /path/to/zk-kit-core/dist/cli.js init
-node /path/to/zk-kit-core/dist/cli.js new --title '示例笔记' --body '正文' --tags demo --type concept
-node /path/to/zk-kit-core/dist/cli.js search '示例'
+node /path/to/zk-kit-core/dist/cli.js new --title 'Example note' --body 'Body text' --tags demo --type concept
+node /path/to/zk-kit-core/dist/cli.js search 'Example'
 ```
 
-首次试用时可设置 `DSH_HOME` 指向单独的目录，以免和已有插件共享配置。配置路径与工作区规则见 CLI 指南。
+For a first trial, set `DSH_HOME` to a separate directory so it does not share config with an existing plugin. See the CLI guide for config paths and workspace rules.
 
-## 文档
+## Documentation
 
-- [CLI 与配置](docs/cli.md) 说明 zk 安装、查找顺序、配置默认值和多笔记本命令。
-- [笔记本结构与维护](docs/notebook.md) 说明 flat / layered 布局、模板、group 修复和索引刷新。
-- DSH 的会话工具、设置页、记忆注入与只读视图见 [dsh-zdiary-kit](https://github.com/DevZjQx/dsh-zdiary-kit)。
+- [CLI and config](docs/cli.md) covers zk installation, lookup order, config defaults, and multi-notebook commands.
+- [Notebook structure and maintenance](docs/notebook.md) covers flat / layered layouts, templates, group repair, and index refresh.
+- For DSH session tools, settings, memory injection, and read-only views see [dsh-zdiary-kit](https://github.com/DevZjQx/dsh-zdiary-kit).
 
-从 dsh-zdiary-kit 3.18.4 提取，使用 MIT 许可证。
+Extracted from dsh-zdiary-kit 3.18.4, MIT licensed.

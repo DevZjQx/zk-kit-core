@@ -1,25 +1,27 @@
 /**
- * Markdown 围栏代码块的唯一口径：渲染、时间轴、记忆切分、双链上下文、链接重写都从这里取。
+ * Single source of truth for Markdown fenced code blocks: rendering, timeline, memory splitting,
+ * wiki-link context, and link rewriting all use it.
  *
- * 之前每个模块各写一份 `^\s*``` `，认不认 `~~~`、几个反引号、闭合要不要同字符全不一样，
- * 于是同一份笔记在只读视图里被解析成链接、在记忆里被当成可丢弃条目。口径（CommonMark + zk.ts 原有实现）：
- *   · 行首 0–3 个空格 + ≥3 个同字符的 ` 或 ~ 才是围栏标记行，多余的前导空白不算；
- *   · 闭合行必须与开启行同字符、长度 ≥ 开启行，且不带 info（语言标记）；
- *   · 围栏标记行与块内每一行都算「围栏内」—— 所有调用方都按这个口径跳过。
+ * Previously each module had its own `^\s*``` `, disagreeing on `~~~`, backtick count, and whether the
+ * closing fence had to use the same character — so the same note could parse as links in the read-only view
+ * and be treated as discardable entries in memory. Rules (CommonMark + original zk.ts implementation):
+ *   · A fence marker line starts with 0–3 spaces + at least 3 of the same ` or ~ character; extra indentation does not count;
+ *   · The closing line must use the same character, be at least as long as the opening fence, and have no info (language tag);
+ *   · Fence marker lines and every line inside the block count as "inside a fence" — all callers skip them by this rule.
  */
 export interface FenceMarker {
     char: '`' | '~';
-    /** 围栏字符个数（≥3） */
+    /** Number of fence characters (≥3) */
     len: number;
-    /** 标记行里围栏之后的文字；开启行是语言标记，闭合行必须为空 */
+    /** Text after the fence on the marker line; opening line holds the language tag, closing line must be empty */
     info: string;
 }
-/** 一行是不是围栏标记行；不是返回 null */
+/** Return the fence marker if the line is one, otherwise null */
 export declare function fenceMarker(line: string): FenceMarker | null;
 /**
- * 每行是否属于围栏代码块（含开启 / 闭合标记行本身）。
- * 闭合行必须同字符、长度 ≥ 开启行且无 info：块内出现的 ```js 只是代码，不是闭合。
+ * Whether each line belongs to a fenced code block (including the opening / closing marker lines).
+ * Closing lines need the same character, length ≥ opening fence, and no info: ```js inside a block is just code, not a close.
  */
 export declare function fenceMask(lines: string[]): boolean[];
-/** 去掉围栏里的行，其余原样拼回（用于只扫「真正文」的正则匹配） */
+/** Drop fenced lines and rejoin the rest unchanged (for regexes that should only scan real prose) */
 export declare function withoutFences(text: string): string;

@@ -1,22 +1,23 @@
 /**
- * 记忆条目的格式口径（唯一一份）：memory / dream / lint 都从这里取，
- * 免得「什么算退役」「哪一天算日期」三处各写一遍、下次改措辞只改到一半。
+ * Memory entry format rules (single source of truth): memory / dream / lint all use them,
+ * so "what counts as retired" and "which day counts as a date" are never defined three times and half-updated.
  *
- * 只做机械解析，不做语义判断：
- *   · 条目 = 顶层列表项 + 它的缩进续行（与 MEMORY.md 的书写约定一致）；
- *   · 退役 = 首行 `- [superseded …]`（大小写不敏感）；
- *   · 日期 = 首行里的 `YYYY-MM-DD`，且必须是真实存在的日期（`2026-99-99` 不算）；
- *   · 围栏代码块整块算它所属条目的续行：块里的 `- ` / `[[…]]` 是示例，不是条目或来源。
+ * Mechanical parsing only, no semantic judgment:
+ *   · Entry = top-level list item + its indented continuation lines (matching MEMORY.md conventions);
+ *   · Retired = first line `- [superseded ...]` (case-insensitive);
+ *   · Date = `YYYY-MM-DD` on the first line, and it must be a real calendar date (`2026-99-99` is invalid);
+ *   · A fenced code block belongs wholly to its entry as continuation: `- ` / `[[...]]` inside are examples,
+ *     not entries or sources.
  */
 import { fenceMask, withoutFences } from './fence.ts'
 
-/** 顶层列表项；缩进的子项算续行，不另起一条 */
+/** Top-level list item; indented sub-items count as continuation, not new entries */
 const LIST_ITEM = /^(?:[-*+]|\d+[.)])\s+/
-/** 退役条目：`- [superseded 2026-01-01] 旧结论 → [[新结论]]`。必须带 `i`，与 lint 同口径 */
+/** Retired entry: `- [superseded 2026-01-01] old conclusion → [[new conclusion]]`. Must be case-insensitive, same as lint */
 const RETIRED = /^\s*(?:[-*+]|\d+[.)])\s+\[superseded\b/i
-/** 行级口径（记忆页徽标用）；与 RETIRED 同一份 */
+/** Line-level rule (for memory page badges); shares RETIRED */
 export const RETIRED_ENTRY_RE = RETIRED
-/** 只认能机械解析的日期：`YYYY-MM-DD` 且真校验（不是正则通过就算） */
+/** Only mechanically parseable dates: `YYYY-MM-DD` and actually validated (not just regex match) */
 const DATE = /\b(\d{4})-(\d{2})-(\d{2})\b/
 
 function validDate(y: string, m: string, d: string): boolean {
@@ -31,7 +32,7 @@ function firstLine(entry: string): string {
   return entry.split('\n', 1)[0] ?? ''
 }
 
-/** 列表条目（含缩进续行）。没有列表项的散文不算条目 —— 那是截断按段落处理的事 */
+/** List entries (including indented continuations). Prose without list items is not an entry — truncation handles paragraphs */
 export function splitMemoryEntries(body: string): string[] {
   const out: string[] = []
   let current: string[] | null = null
@@ -43,7 +44,7 @@ export function splitMemoryEntries(body: string): string[] {
   const fenced = fenceMask(lines)
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i] ?? ''
-    // 围栏整块跟着当前条目走：既不另起条目，也不把它后面的行误判成新条目
+    // A whole fence belongs to the current entry: it neither starts a new entry nor misclassifies following lines
     if (fenced[i]) {
       if (current) current.push(line)
       continue
@@ -61,12 +62,12 @@ export function splitMemoryEntries(body: string): string[] {
   return out
 }
 
-/** true = 条目首行是 `[superseded …]`（大小写不敏感，必须带 i） */
+/** true = entry first line is `[superseded ...]` (case-insensitive) */
 export function isRetiredEntry(entry: string): boolean {
   return RETIRED.test(firstLine(entry))
 }
 
-/** 条目首行里的日期；没有或不合法返回 null（`2026-99-99` 不猜成 12 月） */
+/** Date on the entry's first line; null when missing or invalid (`2026-99-99` is not guessed as December) */
 export function entryDate(entry: string): string | null {
   const m = DATE.exec(firstLine(entry))
   if (!m) return null
@@ -74,16 +75,16 @@ export function entryDate(entry: string): string | null {
 }
 
 /**
- * 条目里的双链来源；只看写没写，链接是否真存在是 lint 的事。
- * 目标是「非空白」：`[[   ]]` 不算来源（lint 的 `WIKI_LINK` 也把空目标当没链接），
- * `[[目标|别名]]` / `[[目标#小节]]` 算。
+ * Wiki-link sources in an entry; only checks presence, existence is lint's job.
+ * Target must be non-blank: `[[   ]]` is not a source (lint's `WIKI_LINK` also treats blank targets as no link);
+ * `[[target|alias]]` / `[[target#section]]` count.
  */
 const LINK = /\[\[[^\]\n]*\S[^\]\n]*\]\]/
 
 /**
- * 记忆的格式债（P1）：活条目总数、没日期的条数、没来源链接的条数。
- * 这是**唯一**口径：注入提示、记忆页、`zk_lint` 的 `memoryLinks` 都从这里取数，
- * 免得同一份 MEMORY 在三个地方给出三个「N 条没来源」。
+ * Memory format debt (P1): live entry count, entries without dates, entries without source links.
+ * This is the **only** definition: injected hints, the memory page, and `zk_lint`'s `memoryLinks` all count here,
+ * so the same MEMORY never gives three different "N entries without sources".
  */
 export interface MemoryFormatDebt {
   total: number
@@ -92,9 +93,9 @@ export interface MemoryFormatDebt {
 }
 
 /**
- * 数一遍格式债：只机械计数，不猜日期、不补来源 —— 两者仍由人和 agent 写。
- * 注入与记忆页只负责把缺口摆出来，否则「按日期淘汰」对没日期的老库永远空转。
- * 退役条目不算：它们按约定退役，不该因为格式被继续提醒。
+ * Count format debt: mechanical counting only, never guess dates or invent sources — humans and the agent write those.
+ * Injection and the memory page only surface gaps; otherwise "evict by date" would do nothing on old undated libraries.
+ * Retired entries do not count: they are retired by convention and should not keep being flagged for format.
  */
 export function memoryFormatDebt(body: string): MemoryFormatDebt {
   const entries = splitMemoryEntries(body).filter((entry) => !isRetiredEntry(entry))
@@ -108,21 +109,22 @@ export function memoryFormatDebt(body: string): MemoryFormatDebt {
 }
 
 /**
- * 位置债：给 AGENTS.md 那两句话「新条目写顶部；超预算按日期丢最旧的一条」补机械可见性。
- * 只数磁盘上的事实，不改一个字 —— 违例由人和 agent 处理，插件不搬条目、不猜谁该留。
+ * Ordering debt: mechanical visibility for AGENTS.md's two rules "new entries at top; over budget, drop oldest by date".
+ * Only counts facts on disk and changes nothing — violations are handled by humans and the agent; the plugin never
+ * moves entries or guesses which should stay.
  *
- * 口径与 `memoryFormatDebt` 共用 `splitMemoryEntries` / `isRetiredEntry` / `entryDate`：
- * 退役条目不算、没日期的条目不参与排序（它们的缺口已由 `undated` 报）、围栏里的示例不算条目。
- * 注入提示 / 记忆页 / `zk_lint` / `zk_context` 都取这一份，同一份 MEMORY 不许给出四个数。
+ * Shares `splitMemoryEntries` / `isRetiredEntry` / `entryDate` with `memoryFormatDebt`:
+ * retired entries excluded, undated entries excluded from ordering (already reported by `undated`), fenced examples
+ * not entries. Injection hints / memory page / `zk_lint` / `zk_context` all use this one; no four different numbers.
  */
 export interface MemoryOrderDebt {
-  /** 活条目里「日期新于其上方所有带日期条目」的条数；>0 = 有新条目没写顶部 */
+  /** Live entries newer than every dated entry above them; >0 = a new entry was not placed at top */
   outOfOrder: number
-  /** 最新日期那条在活条目里的位置（1-based）；0 = 没有带日期的活条目 */
+  /** Position of the newest dated entry among live entries (1-based); 0 = no dated live entries */
   newestAt: number
-  /** 最旧日期那一档有几条；>1 = 「按日期丢最旧」不唯一，实际由位置决胜 */
+  /** How many entries share the oldest date; >1 = "drop oldest by date" is ambiguous and position decides */
   oldestTies: number
-  /** 最旧日期 YYYY-MM-DD；没有带日期的活条目时为空串 */
+  /** Oldest date YYYY-MM-DD; empty string when no dated live entries */
   oldestDate: string
 }
 
@@ -138,7 +140,7 @@ export function memoryOrderDebt(body: string): MemoryOrderDebt {
   let newestDate = ''
   let newestAt = 0
   for (const row of dated) {
-    // 比上方所有条目都新：按「新条目写顶部」它本该排在最前面
+    // Newer than every entry above: per "new entries at top" it should be first
     if (maxSeen && row.date > maxSeen) outOfOrder += 1
     if (row.date > maxSeen) maxSeen = row.date
     if (row.date > newestDate) {
@@ -152,8 +154,8 @@ export function memoryOrderDebt(body: string): MemoryOrderDebt {
 }
 
 /**
- * 去掉退役条目（整条，不留半行），返回正文与删掉的条数。
- * 磁盘上的文件不动 —— 省略只发生在注入路径上；记忆页 / git 仍看得到它们。
+ * Remove retired entries (whole entries, no partial lines) and return the body plus removed count.
+ * Files on disk are untouched — omission only happens on the injection path; memory page / git still see them.
  */
 export function stripRetiredEntries(body: string): { body: string; count: number } {
   const out: string[] = []
@@ -163,7 +165,7 @@ export function stripRetiredEntries(body: string): { body: string; count: number
   const fenced = fenceMask(lines)
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i] ?? ''
-    // 围栏里的 `- [superseded …]` 是示例，不参与退役判断
+    // `- [superseded ...]` inside fences are examples, not retirement checks
     if (fenced[i]) {
       out.push(line)
       continue
@@ -178,7 +180,7 @@ export function stripRetiredEntries(body: string): { body: string; count: number
       continue
     }
     if (skipping) {
-      // 续行与紧随的空行跟着整条一起走：删条不留空洞
+      // Continuation lines and immediately following blank lines go with the entry: no holes left by deletion
       if (!line.trim() || /^\s+\S/.test(line)) continue
       skipping = false
     }
@@ -188,8 +190,8 @@ export function stripRetiredEntries(body: string): { body: string; count: number
 }
 
 /**
- * 距某天几个本地日历天（不是毫秒差 / 86400000 再取整 —— 夏时制会算出 6.958 天）。
- * 日期不合法返回 null；未来日期返回负数（调用方自己决定怎么报）。
+ * Local calendar days since a date (not ms diff / 86400000 rounded — DST would give 6.958 days).
+ * Returns null for invalid dates; future dates return negative numbers (callers decide how to report).
  */
 export function daysSinceDate(date: string, now: Date = new Date()): number | null {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(date ?? '').trim())

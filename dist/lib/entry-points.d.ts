@@ -1,67 +1,70 @@
 import type { Config } from '../config/store.ts';
 import type { NoteRecord } from './zk.ts';
-/** 一次最多回显几条入口：结论清单是给人看的，不是第二份结果列表 */
+/** Max entry points echoed at once: this is a human checklist, not a second result list */
 export declare const MAX_ENTRY_POINTS = 5;
-/** MEMORY.md 里的一条活条目：首行（回显用）+ 它引用的全部目标 */
+/** A live MEMORY.md entry: first line (for display) + all targets it references */
 export interface MemoryEntry {
-    /** 条目首行（压空白）；回显时原样给 agent，不截断成半句 */
+    /** Entry first line (whitespace collapsed); passed to the agent as-is, never truncated mid-sentence */
     entry: string;
     targets: string[];
 }
-/** 命中的入口：MEMORY 条目 + 它指向的那篇笔记 */
+/** A matching entry point: MEMORY entry + the note it points to */
 export interface EntryPoint {
     entry: string;
-    /** 落地后的标题；没落地时就是 MEMORY 里写的目标（`[[…]]` 里那一串） */
+    /** Resolved title; when unresolved, the target as written in MEMORY (the string inside `[[...]]`) */
     title: string;
-    /** 笔记本相对路径；没落地时是空串（不编一个出来） */
+    /** Notebook-relative path; empty string when unresolved (never fabricate) */
     path: string;
-    /** 没落地时是空串 */
+    /** Empty string when unresolved */
     absPath: string;
     /**
-     * `query` = 条目本身命中检索词（来源可以在结果集之外）；
-     * `result` = 条目指向本次命中的笔记（结果集的注解）。
+     * `query` = entry itself matches the query (source may be outside results);
+     * `result` = entry points to a note that matched this search (annotation on results).
      */
     via: 'query' | 'result';
     /**
-     * false = 条目是标题 / id 写法，而且那篇不在本批结果里：只给得出「入口名」。
-     * 落地要一次 zk 查询（约 0.5 s / 10k），所以这里不代劳 —— 交给 agent 用 zk_walk / zk_search 跟进去。
-     * 路径式 `[[notes/x]]` 是本地读盘，永远是 true。
+     * false = entry uses title / id notation and that note is not in this batch of results: only the "entry name" is given.
+     * Resolving would need a zk query (~0.5 s / 10k), so leave it to the agent with zk_walk / zk_search.
+     * Path-style `[[notes/x]]` reads locally and is always true.
      */
     resolved: boolean;
 }
 export interface EntryPointsResult {
     points: EntryPoint[];
-    /** true = 命中超过 MAX_ENTRY_POINTS，只回了前几条（上限不许静默） */
+    /** true = matches exceeded MAX_ENTRY_POINTS; only first few returned (limits never silent) */
     truncated: boolean;
 }
 export interface EntryPointsOptions {
-    /** 检索词：条目本身命中查询时，来源不必在结果集里也能当入口 */
+    /** Query: when an entry matches it, the source can be an entry point even outside results */
     query?: string;
 }
 /**
- * 检索词 → 比对项。ASCII 按空格分词（≥2 码点），CJK 长串补二元组。
- * 只用于「这条结论跟你的查询是不是同一个话题」的机械判断，不参与排序、不影响结果集。
+ * Query → comparison terms. ASCII splits on whitespace (≥2 code points), CJK runs add bigrams.
+ * Used only for the mechanical check "is this conclusion on the same topic as your query"; no ranking, no result changes.
  */
 export declare function queryTerms(query?: string): string[];
 /**
- * 读 MEMORY.md：只留带 `[[链接]]` 的活条目（纯文字条目没有可解析的入口）。
- * 文件不在 / 读不了 → 空数组（老库与 0.9 之前的库照常检索）。
+ * Read MEMORY.md: keep only live entries with `[[links]]` (plain-text entries have no parseable entry point).
+ * Missing / unreadable file → empty array (old and pre-0.9 vaults search as usual).
  */
 export declare function liveMemoryEntries(cfg: Config): MemoryEntry[];
 /**
- * 人话版（工具 render 与 `zk-kit search` / `zk-kit recall` 共用一份措辞，免得三处写法分叉）。
- * 没有入口就一个字都不加（老库输出与改动前一致）。
+ * Human-readable text (shared by tool render and `zk-kit search` / `zk-kit recall` so wording never diverges).
+ * Adds nothing when there are no entry points (old vault output identical to before).
  *
- * `skipQuery`：`via: 'query'` 的入口已经写进召回正文时（`entryPointsInText`），只补另一种，别重复占版面。
+ * `skipQuery`: when `via: 'query'` entries are already in recall text (`entryPointsInText`), add only the other kind
+ * so space is not duplicated.
  */
 export declare function entryPointLines(points: EntryPoint[] | undefined, opts?: {
     truncated?: boolean;
     skipQuery?: boolean;
 }): string;
 /**
- * 本次检索的入口。两条来源（先查询命中，再结果命中），按 MEMORY 文件顺序，最多 MAX_ENTRY_POINTS 条：
- *   1. 条目本身命中 `query` → 目标不必在结果集里（路径式 `[[来源路径]]` 直接读盘；标题式仍要结果集里有）；
- *   2. 条目指向本次命中的笔记 → 结果集的注解。
- * 一条条目只取第一个能落地的目标；退役行 / 归档目标不计。
+ * Entry points for this search. Two sources (query matches first, then result matches), in MEMORY file order,
+ * up to MAX_ENTRY_POINTS:
+ *   1. Entry itself matches `query` → target need not be in results (path-style `[[source path]]` reads locally;
+ *      title-style still needs to be in results);
+ *   2. Entry points to a note matching this search → annotation on results.
+ * Each entry takes only its first resolvable target; retired lines / archived targets excluded.
  */
 export declare function entryPointsOf(cfg: Config, notes: Array<Pick<NoteRecord, 'title' | 'path' | 'absPath' | 'id'>>, opts?: EntryPointsOptions): EntryPointsResult;

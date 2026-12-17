@@ -1,6 +1,6 @@
 /**
- * 成本表用的进程内计数（scripts/bench.ts）：起了几次子进程、子进程回了多少字节。
- * 生产路径只多两次整数加法，没有其它影响；bench 在每次用例前清零。
+ * In-process counters for the cost table (scripts/bench.ts): how many child processes were spawned and
+ * how many bytes they returned. The production path only adds two integer additions; bench resets before each case.
  */
 export declare const execStats: {
     calls: number;
@@ -14,7 +14,7 @@ export interface ExecResult {
 export declare class ExecError extends Error {
     readonly code: number | null;
     readonly stderr: string;
-    /** 被我们自己的超时 / abort 杀掉（不是子进程自己退出）—— 建索引超时要靠它区分 */
+    /** Killed by our own timeout / abort (not exiting on its own) — used to detect indexing timeouts */
     readonly killed: boolean;
     constructor(message: string, code: number | null, stderr: string, killed?: boolean);
 }
@@ -26,7 +26,7 @@ export interface ExecOptions {
     timeoutMs?: number;
     maxBuffer?: number;
 }
-/** 跑一个可执行文件，返回 { code, stdout, stderr }；ENOENT / 超时会 throw */
+/** Run an executable and return { code, stdout, stderr }; throws on ENOENT / timeout */
 export declare function run(exe: string, args: string[], opts?: ExecOptions): Promise<ExecResult>;
-/** PATH 里找可执行文件（Windows 认 PATHEXT） */
+/** Find an executable on PATH (Windows respects PATHEXT) */
 export declare function findOnPath(name: string): string | null;

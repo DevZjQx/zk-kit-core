@@ -1,59 +1,61 @@
-/** 标题的比较形态：key + 二元组 + 码点数 */
+/** Comparable form of a title: key + bigrams + code-point length */
 export interface SimilarKey {
     key: string;
     grams: Set<string>;
     size: number;
 }
 /**
- * 可比较的标题；空标题与纯数字（日期 / 编号）返回 null。
- * 纯数字标题的相似度只反映「数字挨着」，不反映重复结论 —— 一年日记会吐出上千组误报。
+ * Comparable title; empty titles and pure numbers (dates / IDs) return null.
+ * Numeric-title similarity only reflects adjacent digits, not duplicate conclusions — a year of journal entries
+ * would produce thousands of false positives.
  */
 export declare function similarKeyOf(title: string): SimilarKey | null;
 /**
- * 两个标题的相似度（两位小数）；不相似返回 null。
- * 「短串被长串包含」命中时按下限 0.6 记 —— 否则 0.5 的分数会让「已经报了」看起来自相矛盾。
+ * Similarity of two titles (two decimals); null when not similar.
+ * Containment matches report the 0.6 floor — a 0.5 score would make an already-reported match look contradictory.
  */
 export declare function similarScore(a: SimilarKey, b: SimilarKey): number | null;
-/** 写路径返回的一条相似候选 */
+/** A similar candidate returned on the write path */
 export interface SimilarCandidate {
     title: string;
-    /** 笔记本相对路径 */
+    /** Notebook-relative path */
     path: string;
-    /** 相似度（两位小数，≥ 0.6） */
+    /** Similarity (two decimals, ≥ 0.6) */
     score: number;
 }
 /**
- * 写路径查重（P2）：同一目录里与 title 相似的已有标题，最多 max 条，分数降序。
+ * Write-path duplicate check (P2): existing titles in the same directory similar to title, up to max, highest score first.
  *
- * 只提示、不阻断：误报会挡住正常写作，是否合并仍是人的判断。
- * 归一化后全等的交给 duplicateTitles / createNote 的硬查重，这里不重复报。
- * 归档由调用方先滤掉 —— 这里不认识 Config，也不该自己判断哪些路径算归档。
+ * Hint only, never blocks: false positives would obstruct normal writing; merging is still a human decision.
+ * Exact matches after normalization are left to duplicateTitles / createNote's hard check and not repeated here.
+ * Archives are filtered out by the caller — this does not know Config and should not decide what counts as archived.
  */
 export declare function similarCandidates(notes: ReadonlyArray<{
     title: string;
     path: string;
 }>, title: string, dir: string, max?: number): SimilarCandidate[];
 /**
- * 标签近义：写路径提示（`zk_new`）与周审「单例标签」共用同一份判定。
+ * Similar tags: write-path hints (`zk_new`) and weekly lint's "singleton tags" share one judgment.
  *
- * 为什么不能直接复用标题那套：标题相似度的下限是 4 码点（避开「RAG / RAG 2」这种噪声），
- * 而标签本来就短（`版本` / `记忆` 是 2 码点）；拿 4 码点去卡，等于把最该并的那批全放过。
+ * Why not reuse title similarity: titles require 4 code points (to avoid noise like "RAG / RAG 2"), but tags are
+ * naturally short (`ver` / `mem` are 3); applying the 4-code-point floor would skip exactly the ones most worth merging.
  *
- * 只判三种**确定可判**的形态，不做词形还原、不做跨语言、不猜语义：
- *   · 只差大小写（`Agent` / `agent`）；
- *   · 短串被长串包含，短串 ≥ 2 码点（`版本` ⊂ `版本管理`、`记忆` ⊂ `AI记忆`）；
- *   · 字符二元组 Jaccard ≥ 0.6，两串都 ≥ 2 码点（`编排` / `编排器` 之外的近似写法）。
+ * Only three **certain** shapes, no stemming, no cross-language guessing, no semantics:
+ *   · Case only (`Agent` / `agent`);
+ *   · Short string contained in a longer one, short ≥ 2 code points (`ver` ⊂ `version`, `mem` ⊂ `AI memory`);
+ *   · Character-bigram Jaccard ≥ 0.6, both sides ≥ 2 code points (near spellings).
  */
 export interface TagHit {
     tag: string;
-    /** 库里有多少篇用了它 */
+    /** How many notes in the notebook use it */
     count: number;
-    /** case = 只差大小写（同一件事的两种写法）；similar = 包含或字符相近 */
+    /** case = differs only by case (two spellings of the same thing); similar = containment or character similarity */
     kind: 'case' | 'similar';
 }
 /**
- * 与 `tag` 近义的已有标签，最多 `max` 条：大小写变体优先，其次按使用篇数降序。
- * `inventory` 由调用方给（写路径用建笔记前的全库快照，lint 用频次表），这里不读盘。
+ * Existing tags similar to `tag`, up to `max`: case variants first, then by usage count descending.
+ * `inventory` is supplied by the caller (write path uses a full-library snapshot before creating; lint uses a frequency table);
+ * this reads no disk.
  */
 export declare function similarTags(tag: string, inventory: Iterable<{
     tag: string;

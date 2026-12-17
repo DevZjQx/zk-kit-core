@@ -1,15 +1,15 @@
-# 笔记本结构与维护
+# Notebook structure and maintenance
 
-## 初始化与布局
+## Initialization and layout
 
-`zk-kit init` 创建缺失的目录，在缺少 `.zk/config.toml` 时执行 `zk init`，补齐模板与 group。`.zk/notebook.db` 是 zk 的 SQLite 索引。目录名的默认值是 `notes`、`journal` 和 `archive`，日记 group 名默认为 `daily`。
+`zk-kit init` creates missing directories, runs `zk init` when `.zk/config.toml` is missing, and fills in templates and groups. `.zk/notebook.db` is zk's SQLite index. Default directory names are `notes`, `journal`, and `archive`; the default journal group name is `daily`.
 
-| 结构 | 笔记与日记 | 补建的模板和 group | 根目录模板 |
+| Structure | Notes and journal | Templates and groups added | Root templates |
 |---|---|---|---|
-| `flat`（默认） | `notes/`、`journal/` | `daily.md` 与 `daily` | `init --with-agents` 可写精简版 `AGENTS.md` |
-| `layered` | 另加 `raw/`、`notes/{sources,concepts,entities,patterns}/`、`archive/` | `daily.md`、`source.md`、`entry.md`。另加 `source`、`concept`、`entity`、`pattern` 四组 | `AGENTS.md` 与 `WORKFLOW.md` |
+| `flat` (default) | `notes/`, `journal/` | `daily.md` and `daily` | `init --with-agents` can write a compact `AGENTS.md` |
+| `layered` | plus `raw/`, `notes/{sources,concepts,entities,patterns}/`, `archive/` | `daily.md`, `source.md`, `entry.md`; plus four groups `source`, `concept`, `entity`, `pattern` | `AGENTS.md` and `WORKFLOW.md` |
 
-日记一天一篇，文件名为 `YYYY-MM-DD.md`。默认日记 group 的配置如下。实际组名和目录跟随 `dailyGroup` 与 `dailyDir`。
+One journal note per day, filename `YYYY-MM-DD.md`. Default journal group config:
 
 ```toml
 [group."daily"]
@@ -20,30 +20,30 @@ filename = '{{format-date now "%Y-%m-%d"}}'
 template = "daily.md"
 ```
 
-模板位于 `.zk/templates/`。自定义模板应保留 `{{content}}` 以接收正文。`entry.md` 由 concept、entity、pattern 共用，`type` 与 `authority` 由各组的 `.extra` 提供。
+Templates live in `.zk/templates/`. Custom templates should keep `{{content}}` to receive the body. `entry.md` is shared by concept, entity, and pattern; `type` and `authority` come from each group's `.extra`.
 
-两种结构都可以用 `init --with-persona` 显式创建 `PERSONA.md`。已有模板、`AGENTS.md`、`WORKFLOW.md` 和 `PERSONA.md` 保留原样。`AGENTS.md` 写明查重、记忆条目格式与整理节奏。`WORKFLOW.md` 说明修改已有笔记前如何列出影响范围和分类处理。`zk-kit lint` 单独核对三份文档的版本。它们的首行标记分别是 `<!-- zdiary-template: vN -->`、`<!-- zdiary-workflow: vN -->` 和 `<!-- zdiary-persona: vN -->`。旧模板按报告手工合并内容后再更新标记。标记高于当前版本时，先检查是否需要升级 `zk-kit`。
+Both structures can explicitly create `PERSONA.md` via `init --with-persona`. Existing templates, `AGENTS.md`, `WORKFLOW.md`, and `PERSONA.md` are kept as-is. `AGENTS.md` documents deduplication, memory entry format, and consolidation rhythm. `WORKFLOW.md` describes how to scope impact and classify changes before editing existing notes. `zk-kit lint` separately checks the versions of these three documents. Their first-line markers are `<!-- zdiary-template: vN -->`, `<!-- zdiary-workflow: vN -->`, and `<!-- zdiary-persona: vN -->`. For old templates, merge content manually per the report, then update the marker. If a marker is higher than current, check whether `zk-kit` should be upgraded first.
 
-### 切换结构
+### Switching structure
 
-`zk-kit config set structure=layered` 修改当前笔记本的配置，再运行 `zk-kit init` 补建。切换只涉及配置、目录和模板，原笔记留在原位。切回 `flat` 后新建笔记默认落在 `notes/` 根，已有分层目录仍在磁盘上。
+`zk-kit config set structure=layered` updates the current notebook's config; run `zk-kit init` afterward to fill gaps. Switching only affects config, directories, and templates; existing notes stay in place. Switching back to `flat` places new notes under `notes/` root by default; existing layered directories remain on disk.
 
-已有 flat 日记模板会保留。若希望新日记采用 layered 的 Events、Observations、Loose ends 三节，先备份并移出 `<笔记本>/.zk/templates/daily.md`，再运行 `zk-kit init`。已有日记正文保留原样。
+Existing flat journal templates are preserved. To make new journals use layered Events, Observations, and Loose ends sections, back up and move out `<notebook>/.zk/templates/daily.md`, then run `zk-kit init`. Existing journal bodies stay unchanged.
 
-layered 下 `new` 至少需要 `--type` 或 `--dir`。用 `--type source` 会落在 `notes/sources`，显式目录须落在核心配置预期的 group 路径或其子目录下。`raw/`、归档目录和根目录元数据文件从默认检索中排除。原始资料可直接读磁盘文件。库接口 `searchNotesDetailed` 支持 `includeArchived: true`，CLI 的 `walk` 支持 `--include_archived`。
+Under layered, `new` requires at least `--type` or `--dir`. `--type source` lands in `notes/sources`; explicit dirs must fall under expected group paths or their subdirectories. `raw/`, archive, and root metadata files are excluded from default search. Source files can be read directly from disk. Library API `searchNotesDetailed` supports `includeArchived: true`; CLI `walk` supports `--include_archived`.
 
-## 修复 group
+## Repairing groups
 
-修改 `notesDir`、`dailyDir` 或 `dailyGroup` 后，运行 `zk-kit groups` 检查期望值与 `.zk/config.toml` 的差异。初始化只追加缺失且路径未被占用的组。没有 `paths` 的组按同名目录占位，只有相同路径算冲突，父子目录可以共存。
+After changing `notesDir`, `dailyDir`, or `dailyGroup`, run `zk-kit groups` to compare expectations with `.zk/config.toml`. Initialization only appends missing groups whose paths are unoccupied. A group without `paths` occupies a same-named directory; only identical paths conflict; parent/child directories may coexist.
 
-确认差异后运行 `zk-kit groups --fix`。它只修改带 `dsh-zdiary-kit` 所有权注释的组的 `paths`，或在路径相同时改组名（包括 `.note`、`.extra` 子表）。自定义模板、额外字段和其余组保持原样。写入前备份 `.zk/config.toml.bak`。期望配置内有同路径冲突时整轮跳过，遇到其他组占用的期望路径时跳过对应的组。
+After confirming differences, run `zk-kit groups --fix`. It only changes `paths` of groups with a `dsh-zdiary-kit` ownership comment, or renames a same-path group header (including `.note` and `.extra` subtables). Custom templates, extra fields, and other groups stay as-is. It backs up `.zk/config.toml.bak` before writing. If expected config conflicts on a shared path, skip the whole round; if an expected path is occupied by another group, skip that group.
 
-旧归档目录非空时配置会拒绝更改 `archiveDir`。换目录前先手动迁移归档文件到目标目录，保留原相对路径，再更新配置。空目录或不存在的目录允许变更。
+If the old archive directory is non-empty, config refuses to change `archiveDir`. Move archived files manually to the target preserving relative paths, then update config. Empty or nonexistent directories allow changes.
 
-## 索引刷新
+## Index refresh
 
-`append`、`link`、`new` 的摘要回填等写入完成后，核心会在 `.zk/dsh-index-state.json` 记录待更新的代数（`generation` 大于 `indexedGeneration`）。下次受索引守卫保护的读取会尝试刷新增量索引，最多等 15 秒。刷新超时、失败或另一进程正在刷新时，本次读取可能看到旧的完整索引，待更新标记留到下次。缺失或中断的索引交给冷建流程。CLI 与插件共用 `.zk/dsh-index.lock`，同一笔记本不会同时启动两次 `zk index`。
+After `append`, `link`, `new` summary backfill, and similar writes, core records a pending generation in `.zk/dsh-index-state.json` (`generation` greater than `indexedGeneration`). The next read protected by the index guard tries to refresh the incremental index, waiting up to 15 seconds. On timeout, failure, or another process refreshing, that read may see the old complete index and leave pending state for next time. Missing or interrupted indexes go through the cold-build path. CLI and plugin share `.zk/dsh-index.lock`, so the same notebook never starts two `zk index` runs.
 
-编辑器直接改写已有笔记正文时，目录的修改时间通常保持原值，`doctor` 的目录时间检查可能看不到这种变更。用 `zk-kit index` 重建索引后再检索。
+When an editor rewrites an existing note body directly, directory mtime usually stays unchanged, so `doctor`'s directory time check may miss it. Run `zk-kit index` to rebuild, then search again.
 
-独立命令的安装与路径配置见 [CLI 指南](cli.md)。
+See the [CLI guide](cli.md) for standalone installation and path config.

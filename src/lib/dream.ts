@@ -1,15 +1,18 @@
 /**
- * 做梦：只给材料，不写任何文件。
+ * Dreaming: provide material only, write no files.
  *
- * 晋升 MEMORY.md、写 DREAMS.md 都是 agent 的语义活；这里只做三件机械事：
- *   · 最近 N 天新增的笔记（按机械规则挡掉不可晋升的，附原因；日记不算候选，它的未完成项单独一栏）；
- *   · daily 里 `## Loose ends` 小节还没划掉的项；
- *   · 被引用最多的笔记（一次 `zk graph` 数入链）。
- * 「rejected」是机械规则，不是相关性判断：authority=informal 与无标签两条，别再加。
+ * Promoting to MEMORY.md and writing DREAMS.md are the agent's semantic work; this does three mechanical things:
+ *   · Notes added in the last N days (mechanical rules reject non-promotable ones with reasons; journals are not
+ *     candidates, their loose ends get their own section);
+ *   · Unchecked items in daily `## Loose ends` sections;
+ *   · Most cited notes (one `zk graph` counts inbound links).
+ * "rejected" is mechanical rules, not relevance judgment: authority=informal and untagged — do not add more.
  *
- * 晋升是一道**门**，门得知道门里已经有什么：读 MEMORY.md 判「这条已经晋升过」，
- * 已经进去的移出候选、单列一栏 —— 否则同一批笔记每周原样重复，仪式几次之后就没人再看了。
- * 窗口默认也不再固定 7 天，而是跟着 DREAMS.md 的「上次做梦」走：漏做一周不会把笔记永久甩出窗口。
+ * Promotion is a **gate**, and the gate must know what is already inside: read MEMORY.md to detect
+ * "already promoted", remove those from candidates and list them separately — otherwise the same notes repeat
+ * every week unchanged and after a few rituals nobody looks again.
+ * The window also no longer defaults to a fixed 7 days but follows DREAMS.md's "last dream": missing a week
+ * never permanently pushes notes out of the window.
  */
 import fs from 'node:fs'
 import path from 'node:path'
@@ -18,8 +21,8 @@ import type { Completeness, NoteRecord } from './zk.ts'
 import { GRAPH_BUDGET_NOTES, graphEdges, localDate, scanNotes } from './zk.ts'
 import { parseFrontmatter } from './frontmatter.ts'
 import { withoutFences } from './fence.ts'
-// memory.ts 也 import 本模块（DREAM_INTERVAL_DAYS / daysSinceDream）：这里是运行期才取用，
-// 循环引用在 ESM 下安全 —— 不要在模块顶层调用 memoryUsage。
+// memory.ts also imports this module (DREAM_INTERVAL_DAYS / daysSinceDream): used only at runtime,
+// circular references are safe in ESM — never call memoryUsage at module top level.
 import { memoryUsage } from './memory.ts'
 import type { MemoryUsage } from './memory.ts'
 import { entryDate, isRetiredEntry, splitMemoryEntries, stripRetiredEntries } from './memory-format.ts'
@@ -32,34 +35,35 @@ import type { NoteEvidence } from './evidence.ts'
 import { normalizeTitle, noteKey, resolveWikiTarget, WIKI_LINK, wikiIndex } from './wikilink.ts'
 import { AUDIT_RATE, hasRecallSignal, readRecallSignal } from './recall-signal.ts'
 import type { RecallSignal } from './recall-signal.ts'
-// 退役候选的机械规则在 lib/retire.ts（与 lint 共用解析口径）。
+// Mechanical retirement rules live in lib/retire.ts (shared parsing rules with lint).
 import { retireCandidatesOf, retireEntrySummary, sourceTargetsOf } from './retire.ts'
 import type { DreamRetireCandidate } from './retire.ts'
 
 export { MAX_RETIRE, STALE_DAYS } from './retire.ts'
 export type { DreamRetireCandidate } from './retire.ts'
 
-/** 每栏最多回多少条 */
+/** Max items returned per section */
 export const MAX_ITEMS = 50
-/** topCited 只取前几名：给 agent 一个「本周被反复引用」的提示，不是排行榜 */
+/** topCited takes only top few: a hint of "repeatedly cited this week", not a leaderboard */
 export const TOP_CITED = 10
-/** 窗口之外、还没晋升的笔记最多回多少条：漏做一周不该让它们永久掉队 */
+/** Max unpromoted notes outside the window: missing a week must not permanently drop them */
 export const MAX_BACKLOG = 10
-/** 标题包含匹配的最短长度：短标题（「RAG」「额度」）容易在任意句子里撞上 */
+/** Min length for title containment matches: short titles ("RAG", "quota") collide with arbitrary sentences */
 export const MIN_TITLE_MATCH = 6
 
-/** `## Loose ends` / `## 未完成` / `## 待办` 都算（大小写不敏感，单复数都认） */
-const LOOSE_HEADING = /^##\s+(loose ends?|未完成|待办(?:事项)?)\s*$/i
+/** `## Loose ends` (plus legacy localized headings) all count (case-insensitive, singular and plural) */
+const LOOSE_HEADING = /^##\s+(loose ends?|\u672a\u5b8c\u6210|\u5f85\u529e(?:\u4e8b\u9879)?)\s*$/i
 
-/** 周节奏：AGENTS.md 的「每周」就按这个天数算。没有定时器，只在记忆注入里提醒到期 */
+/** Weekly rhythm: AGENTS.md's "Weekly" uses this many days. No timers; only memory injection reminds when due */
 export const DREAM_INTERVAL_DAYS = 7
 
-/** DREAMS.md 的标记行：`上次做梦：2026-10-22`（列表符号 / 引用符 / 加粗都能容忍） */
-const DREAM_STAMP = /^\s*(?:[-*+>]\s*)?(?:\*\*)?上次做梦(?:\*\*)?\s*[：:]\s*(\d{4})-(\d{2})-(\d{2})\s*$/
+/** DREAMS.md marker line: `Last dream: 2026-10-22` (tolerates list markers / blockquotes / bold) */
+const DREAM_STAMP = /^\s*(?:[-*+>]\s*)?(?:\*\*)?\u4e0a\u6b21\u505a\u68a6(?:\*\*)?\s*[\uFF1A:]\s*(\d{4})-(\d{2})-(\d{2})\s*$/
 
 /**
- * 读 DREAMS.md 正文里的「上次做梦」日期（YYYY-MM-DD）。
- * 只认整齐的一行：这段值是**人/agent 写的**，被夹在句子里时宁可当没有，也不猜。
+ * Read the "last dream" date (YYYY-MM-DD) from DREAMS.md.
+ * Only a clean standalone line counts: this value is **written by a human/agent**, so if embedded in a sentence
+ * prefer "none" over guessing.
  */
 export function lastDreamDate(body: string): string | null {
   for (const line of String(body ?? '').split('\n')) {
@@ -70,8 +74,8 @@ export function lastDreamDate(body: string): string | null {
 }
 
 /**
- * 距上次做梦几天。按**本地日历天**算（不是毫秒差 / 86400000 再取整 ——
- * 夏时制会给出 6.958 天，floor 成 6，于是「满 7 天」永远差一天）。
+ * Days since last dream. Counts **local calendar days** (not ms diff / 86400000 rounded —
+ * DST would produce 6.958 days, flooring to 6, so "7 full days" would never arrive).
  */
 export function daysSinceDream(last: string, now: Date = new Date()): number | null {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(last ?? '').trim())
@@ -83,11 +87,11 @@ export function daysSinceDream(last: string, now: Date = new Date()): number | n
 }
 
 export interface DreamOptions {
-  /** 窗口天数；省略时 = 距 DREAMS.md「上次做梦」的日历天数（没有则 7 天） */
+  /** Window days; when omitted = calendar days since DREAMS.md "last dream" (7 if absent) */
   days?: number
-  /** 测试用；默认 now */
+  /** For tests; defaults to now */
   now?: Date
-  /** 覆盖配置里的 `graphBudgetNotes`（默认 2000）；只给测试用，压到 0 就能跑大库那条路 */
+  /** Override `graphBudgetNotes` (default 2000); tests only, set 0 to exercise the large-library path */
   graphBudget?: number
 }
 
@@ -98,21 +102,21 @@ export interface DreamCandidate {
   authority: string
   tags: string[]
   created: string
-  /** 正文首段摘要（不是 zk 的 lead —— 那个只是标题行）—— 不用先读全文就有材料 */
+  /** First-paragraph summary of the body (not zk's lead — that is just the title line) — material without reading full text */
   lead: string
-  /** 入链数（被多少篇笔记链接） */
+  /** Inbound link count (how many notes link to it) */
   cited: number
-  /** 入链来源（最多 5 条）：这些笔记为什么引它，读它们比读候选本身更能还原上下文 */
+  /** Inbound sources (up to 5): why these notes cite it; reading them restores context better than the candidate itself */
   citedBy: string[]
-  /** true = MEMORY.md 里已经有它（链接命中或标题包含），不会再进 newNotes */
+  /** true = already in MEMORY.md (link hit or title containment); never enters newNotes */
   promoted: boolean
-  /** 怎么判出来的：link = MEMORY 里的 `[[链接]]`；title = 条目里写了标题；'' = 没晋升 */
+  /** How detected: link = `[[link]]` in MEMORY; title = entry contains the title; '' = not promoted */
   promotedBy: 'link' | 'title' | ''
-  /** 被多少篇日记提到过（入链衡量作者中心性，日记才接近「被用到」） */
+  /** How many journal entries mention it (inbound links measure author centrality; journals are closer to "used") */
   dailyMentions: number
-  /** 这些日记覆盖了几个不同日期（跨天复现比连着引用几次更强） */
+  /** How many distinct dates those journals cover (recurrence across days is stronger than repeated cites) */
   daysMentioned: number
-  /** 最近一次被日记提到的日期（YYYY-MM-DD）；没有就是空串 */
+  /** Latest date mentioned in a journal (YYYY-MM-DD); empty string if none */
   lastMentioned: string
 }
 
@@ -124,7 +128,7 @@ export interface DreamRejection {
 
 export interface DreamLooseEnds {
   path: string
-  /** 日记日期（YYYY-MM-DD） */
+  /** Journal date (YYYY-MM-DD) */
   date: string
   items: string[]
 }
@@ -136,41 +140,42 @@ export interface DreamCited {
   dailyMentions: number
   daysMentioned: number
   lastMentioned: string
-  /** 15.2：仅在召回信号生效时出现 —— 被召回过几天 / 被几种检索命中 */
+  /** 15.2: only when recall signal is active — recall days / search kinds that hit */
   recallDays?: number
   recallKinds?: number
 }
 
-/** 一条结论的「可回对依据」：来源笔记的出处材料，只报告不判断对错 */
+/** Checkable evidence for a conclusion: source notes' reference material; report only, no truth judgment */
 export interface DreamEvidenceSource extends NoteEvidence {
-  /** 来源笔记相对路径 */
+  /** Source note relative path */
   path: string
-  /** 1 = MEMORY 条目里的 `[[来源]]` 直接指向；2 = 出处小节里再走一跳 */
+  /** 1 = directly from MEMORY entry's `[[source]]`; 2 = one more hop from a reference section */
   hop: 1 | 2
 }
 
 export interface DreamEvidenceEntry {
-  /** 结论首行摘要（最多 100 字，与 retireCandidates 同一口径） */
+  /** Conclusion first-line summary (up to 100 chars, same rule as retireCandidates) */
   entry: string
-  /** YYYY-MM-DD；没有可解析的日期时为空串 */
+  /** YYYY-MM-DD; empty string when no parseable date */
   date: string
-  /** true = 来源链里没有任何原话行或外部地址 —— 缺口，显式报出来 */
+  /** true = no quote lines or external URLs anywhere in the source chain — gap reported explicitly */
   unverified: boolean
   sources: DreamEvidenceSource[]
 }
 
 /**
- * MEMORY.md 现行结论 → 来源笔记 → 出处原话 / 外部地址的并排材料。
+ * Side-by-side material: live MEMORY.md conclusions → source notes → quotes / external URLs.
  *
- * 笔记是有损压缩的判断，真值在笔记之外；这里不替模型裁决，只把「拿什么回去对」摆到眼前，
- * 并把没有材料的结论数记下来（缺口要记账）。只在有活条目时出现，绝不进注入载荷。
+ * Notes are lossy compressed judgments; truth is outside them. This does not judge for the model; it puts
+ * "what to check against" in front of you and records how many conclusions lack material (gaps are recorded).
+ * Appears only when there are live entries and never enters injected payloads.
  */
 export interface DreamEvidence {
-  /** 活结论总数 */
+  /** Total live conclusions */
   total: number
-  /** 没有可回对依据的结论数 */
+  /** Conclusions with no checkable evidence */
   unverified: number
-  /** 每条结论一行（含无依据的），最多 MAX_EVIDENCE_ENTRIES 条 */
+  /** One line per conclusion (including unverified), up to MAX_EVIDENCE_ENTRIES */
   entries: DreamEvidenceEntry[]
 }
 
@@ -178,24 +183,23 @@ export interface DreamResult {
   notebook: string
   windowDays: number
   since: string
-  /** true = 触到扫描上限，窗口与排名都不完整 */
+  /** true = scan limit hit; window and ranking are incomplete */
   truncated: boolean
-  /** 三态写法：complete / partial（扫描触顶）/ unknown（扫描结果无法解析） */
+  /** Tri-state: complete / partial (scan limit hit) / unknown (scan output unparseable) */
   completeness: Completeness
-  /** 本次扫描上限（MAX_SCAN） */
+  /** Scan limit for this run (MAX_SCAN) */
   scanLimit: number
   /**
-   * true = 库太大（> 生效的 `graphBudget`，默认 `graphBudgetNotes = 2000`），这次没有建全图统计入链。
-   * `cited` / `citedBy` 全是 0、`topCited` 为空 —— 那是「没算」，不是「没人引」。
-   * 全图 10k 要 26–31 s / 17 MB，而 dream 给的是材料，不值得为一次汇总
-   * 把工具拖过 60 s 超时。
+   * true = library too large (> effective `graphBudget`, default `graphBudgetNotes = 2000`); no full graph built for inbound stats.
+   * All `cited` / `citedBy` are 0 and `topCited` is empty — that means "not computed", not "nobody cited it".
+   * A 10k full graph takes 26–31 s / 17 MB, and dream produces material; not worth dragging the tool past 60 s for one summary.
    */
   graphSkipped: boolean
-  /** 生效的全图统计上限（`graphBudgetNotes`，或调用方覆盖的值）：graphSkipped 是与它比出来的 */
+  /** Effective full-graph cap (`graphBudgetNotes` or caller override): graphSkipped is computed against it */
   graphBudget: number
-  /** 稳定 ID：缺 `id` 的非日记笔记数，只读计数，不回填 */
+  /** Stable ID: count of non-journal notes missing `id`; read-only count, never backfilled */
   missingId: number
-  /** 记忆用量（与注入 / 设置页同一口径）：晋升前先知道还剩多少预算 */
+  /** Memory usage (same rule as injection / settings): know remaining budget before promoting */
   memory: MemoryUsage
   counts: {
     window: number
@@ -203,30 +207,30 @@ export interface DreamResult {
     candidates: number
     rejected: number
     looseEnds: number
-    /** 窗口里已经晋升进 MEMORY.md 的篇数（移出候选、进 alreadyPromoted） */
+    /** Notes in window already promoted to MEMORY.md (moved out of candidates into alreadyPromoted) */
     promoted: number
-    /** 窗口之外、还没晋升、过机械门的篇数（这里只回前 MAX_BACKLOG 条） */
+    /** Notes outside window, unpromoted, passing mechanical gate (only first MAX_BACKLOG returned) */
     backlog: number
   }
   newNotes: DreamCandidate[]
-  /** 窗口内但已经在 MEMORY.md 里的：不直接丢，agent 需要知道「上周提过、这周还在」 */
+  /** In window but already in MEMORY.md: not dropped; the agent needs to know "mentioned last week, still here" */
   alreadyPromoted: DreamCandidate[]
-  /** 窗口外仍未晋升的：漏做一次不会永久掉队 */
+  /** Outside window and still unpromoted: missing one run does not permanently drop them */
   backlog: DreamCandidate[]
   rejected: DreamRejection[]
   topCited: DreamCited[]
   dailyLooseEnds: DreamLooseEnds[]
-  /** 机械规则筛出的「可考虑退役」条目（只给材料，不写 MEMORY.md） */
+  /** Entries selected by mechanical rules as "consider retiring" (material only, never writes MEMORY.md) */
   retireCandidates: DreamRetireCandidate[]
-  /** 有活 MEMORY 条目时才出现：结论 → 来源笔记 → 出处原话 / 外部地址的并排材料（只读，绝不进注入） */
+  /** Only when live MEMORY entries exist: side-by-side material conclusions → source notes → quotes / URLs (read-only, never injected) */
   evidence?: DreamEvidence
-  /** 15.2：仅在召回信号生效时出现 —— 固定比例、与分数无关的窗口外抽样，补门控正性 */
+  /** 15.2: only when recall signal is active — fixed-rate, score-independent sampling outside window to add gate positives */
   auditSamples?: DreamCandidate[]
 }
 
 /**
- * 从日记正文里取 Loose ends 小节。
- * `- [x]` 是已完成，不收；`- [ ]` 与普通列表项都收（划掉的状态比格式重要）。
+ * Extract Loose ends sections from a journal body.
+ * `- [x]` is done and skipped; `- [ ]` and plain list items both count (checked state matters more than format).
  */
 export function looseEndsOf(content: string): string[] {
   const out: string[] = []
@@ -246,14 +250,14 @@ export function looseEndsOf(content: string): string[] {
 }
 
 /**
- * 机械拒绝规则（只两条，别加语义判断）：
- *   · authority=informal —— 口头/未验证来源，进长期记忆会污染结论；
- *   · 无标签 —— 标签是唯一能确定性筛选的维度；没标签的笔记晋升后只能靠全文检索找回来
- *     （中文检索不再漏，但「按主题找」还是得靠标签）。
+ * Mechanical rejection rules (only two, do not add semantic judgment):
+ *   · authority=informal — spoken/unverified source; pollutes conclusions in long-term memory;
+ *   · No tags — tags are the only deterministically filterable dimension; untagged notes can only be found
+ *     by full-text search after promotion (CJK search no longer drops them, but "by topic" still needs tags).
  */
 export function rejectionReason(note: NoteRecord): string | null {
-  if (note.authority === 'informal') return 'authority: informal（口头/未验证来源）'
-  if (note.tags.length === 0) return '无标签（没有可筛选的标签，晋升后只能靠全文检索找回来）'
+  if (note.authority === 'informal') return 'authority: informal (spoken/unverified source)'
+  if (note.tags.length === 0) return 'no tags (nothing to filter by; after promotion only full-text search can find it)'
   return null
 }
 
@@ -263,11 +267,11 @@ function isUnder(rel: string, dir: string): boolean {
 }
 
 /**
- * 笔记的日历日期。
+ * Calendar date of a note.
  *
- * 日记补写时 `zk_daily --date` 只改文件名，zk 的 `created` 仍是今天 —— 按 created 筛窗口
- * 会把 10 月的日记算成本周新增。所以：日记看文件名，其他笔记看 frontmatter `date`，
- * 都没有才退回 created（老笔记行为不变）。
+ * When backfilling a journal, `zk_daily --date` changes only the filename while zk's `created` stays today —
+ * filtering the window by created would count October entries as this week's. So: journals use filename,
+ * other notes use frontmatter `date`, falling back to created only when neither exists (old note behavior unchanged).
  */
 export function noteDate(cfg: Config, note: NoteRecord): string {
   if (isUnder(note.path, cfg.dailyDir)) {
@@ -281,7 +285,7 @@ export function noteDate(cfg: Config, note: NoteRecord): string {
   return localDate(note.created)
 }
 
-/** 日期字符串 → 本地零点毫秒；非法日期返回 NaN */
+/** Date string → local midnight ms; invalid dates return NaN */
 function dayMs(day: string): number {
   if (!isDayString(day)) return Number.NaN
   const [year, month, date] = day.split('-').map(Number)
@@ -289,9 +293,9 @@ function dayMs(day: string): number {
 }
 
 /**
- * 机械摘要：frontmatter 之后、第一个正文段落，压空白后最多 200 字。
- * 为什么不用 NoteRecord.lead：zk 的 lead 是笔记首行（通常是标题行），当摘要没有信息量。
- * 读失败就退回 lead（哪怕是标题行），不让 dream 因为一篇坏文件整批失败。
+ * Mechanical summary: first body paragraph after frontmatter, whitespace collapsed, max 200 chars.
+ * Why not NoteRecord.lead: zk's lead is the first line (usually the title), which is uninformative as summary.
+ * On read failure fall back to lead (even if title line) so one bad file never fails the whole dream batch.
  */
 function excerptOf(cfg: Config, note: NoteRecord): string {
   let body = ''
@@ -319,10 +323,10 @@ function excerptOf(cfg: Config, note: NoteRecord): string {
 }
 
 /**
- * 窗口默认跟着 DREAMS.md 走：距上次做梦多少天，窗口就是多少天。
- * 固定 7 天的话，漏做一周、或隔十天再整理，窗口外的笔记就再也不会出现在任何一栏 ——
- * 那不是「这次没选上」，是「永远消失」。没有 DREAMS.md / 日期不合法 → 退回 7 天（旧行为）。
- * 显式 `--days` 仍然优先：调用方说要看几天就看几天。
+ * Window defaults to following DREAMS.md: days since last dream = window days.
+ * With a fixed 7 days, missing a week or waiting ten days would push out-of-window notes out of every section forever —
+ * that is "gone forever", not "not selected this time". Missing DREAMS.md / invalid date → fall back to 7 days (old behavior).
+ * Explicit `--days` still wins: callers see exactly what they ask for.
  */
 function windowDaysOf(cfg: Config, now: Date, explicit?: number): number {
   const clamp = (n: number): number => Math.min(365, Math.max(1, Math.trunc(n)))
@@ -335,16 +339,16 @@ function windowDaysOf(cfg: Config, now: Date, explicit?: number): number {
 }
 
 /**
- * 已晋升集合：MEMORY.md 里的 `[[链接]]` + 纯文字条目里出现的标题。
+ * Promoted set: `[[links]]` in MEMORY.md + titles appearing in plain-text entries.
  *
- * 为什么要有第二条：真机 MEMORY.md 7 条里 6 条是纯文字（没有链接），只按链接判会漏掉它们，
- * 而它们正是每周重复出现的候选来源。标题包含只做字符串比较、且要求标题 ≥ 6 字 ——
- * 短标题（「RAG」「额度」）在任意句子里都可能撞上，宁可重复报，不猜。
+ * Why a second path: in real MEMORY.md files 6 of 7 entries were plain text (no links); link-only checks missed them,
+ * and those are exactly the weekly repeating candidates. Title containment is string comparison only and requires
+ * title ≥ 6 chars — short titles ("RAG", "quota") can collide in any sentence; prefer duplicate reports over guessing.
  *
- * 退役条目要分开处理（顺序不能反）：
- *   · 链接匹配用**原文** —— 退役行里的 `→ [[新结论]]` 是合法的「已晋升」指针；
- *   · 标题匹配用**去掉退役行之后**的正文 —— 退役行里的旧结论不该再算已晋升，
- *     否则归档后复用同一标题的笔记会永远进不了候选。
+ * Retired entries must be handled separately (order matters):
+ *   · Link matching uses the **raw text** — `→ [[new conclusion]]` in retired lines is a valid "promoted" pointer;
+ *   · Title matching uses text **after removing retired lines** — old conclusions in retired lines must not count as
+ *     promoted, or a note reusing the title after archiving could never become a candidate again.
  */
 function promotionsOf(cfg: Config, notes: NoteRecord[]): Map<string, 'link' | 'title'> {
   const out = new Map<string, 'link' | 'title'>()
@@ -354,11 +358,11 @@ function promotionsOf(cfg: Config, notes: NoteRecord[]): Map<string, 'link' | 't
 
   const index = wikiIndex(notes)
   const byPath = new Map(notes.map((n) => [n.path, n]))
-  // 代码块里的 `[[…]]` 是示例，不算「已经晋升过」
+  // `[[...]]` inside code blocks are examples, not "already promoted"
   const clean = withoutFences(body)
   for (const match of clean.matchAll(WIKI_LINK)) {
     const hit = resolveWikiTarget(cfg, String(match[1] ?? '').trim(), index)
-    // 解析结果是路径，按身份键记账：有 id 的笔记改名后仍是同一篇，不会重复晋升。
+    // Resolution gives a path; key by identity: a note with an id stays the same after rename and is not promoted twice.
     const note = byPath.get(hit.path)
     if (hit.status === 'live' && note) out.set(noteKey(note), 'link')
   }
@@ -375,14 +379,14 @@ function promotionsOf(cfg: Config, notes: NoteRecord[]): Map<string, 'link' | 't
 }
 
 /**
- * 依据回对（只读）：把每条现行 MEMORY 结论的 `[[来源]]` 链与出处原话 / 外部地址并排摆出来。
+ * Evidence lookup (read-only): lay out each live MEMORY conclusion's `[[source]]` chain next to quotes / external URLs.
  *
- * 两跳封顶，不做全图游走：第一跳是条目里的 `[[来源]]`，第二跳只走这些笔记
- * 「出处 / 引文」小节里的 `[[链接]]`。全部本地读盘、零 zk 子进程；`raw/` 里的原始材料
- * 虽然不进索引，路径式链接照样能读（那正是「拿原话回来对」要的东西）。
- * 解析不到 / meta 文件 / 越界一律跳过，不猜、不补、不写。
+ * Two hops max, no full-graph walk: hop 1 is the entry's `[[source]]`; hop 2 only follows `[[links]]` in those notes'
+ * "References / Quotes" sections. All local disk reads, zero zk child processes; `raw/` source material is not indexed
+ * but path links still read it (exactly what checking against original text needs).
+ * Unresolved / meta files / out-of-bounds are skipped — no guessing, patching, or writing.
  *
- * 只在有活条目时返回；没有 MEMORY.md 或全是退役行时整个键不出现，老库输出逐字节不变。
+ * Only returned when live entries exist; without MEMORY.md or with only retired lines the key is omitted and old vault output is byte-identical.
  */
 function evidenceOfMemory(cfg: Config, notes: NoteRecord[]): DreamEvidence | null {
   let body = ''
@@ -395,7 +399,7 @@ function evidenceOfMemory(cfg: Config, notes: NoteRecord[]): DreamEvidence | nul
   let unverified = 0
 
   for (const entry of live.slice(0, MAX_EVIDENCE_ENTRIES)) {
-    // 首行摘要与 retireCandidates 同一份口径（lib/retire.ts），同一份 MEMORY 不许两种摘要
+    // First-line summary uses same rule as retireCandidates (lib/retire.ts); one MEMORY must not have two summaries
     const one = retireEntrySummary(entry)
     const sources: DreamEvidenceSource[] = []
     const seen = new Set<string>()
@@ -418,8 +422,8 @@ function evidenceOfMemory(cfg: Config, notes: NoteRecord[]): DreamEvidence | nul
       return next
     }
     const firstTargets = sourceTargetsOf(entry)
-    // 给第二跳预留一个名额：出处里的下一跳往往才是真值所在，不能被第一跳挤光。
-    // 第二跳没吃满时把名额还给第一跳，seen 保证不重复收；总数始终 ≤ MAX_EVIDENCE_SOURCES。
+    // Reserve one slot for hop 2: the next hop from references is often where truth lives and must not be crowded out by hop 1.
+    // If hop 2 does not fill it, give the slot back to hop 1; seen prevents duplicates; total always ≤ MAX_EVIDENCE_SOURCES.
     const second = collect(firstTargets, 1, MAX_EVIDENCE_SOURCES - 1)
     if (second.length) collect(second, 2, MAX_EVIDENCE_SOURCES)
     if (sources.length < MAX_EVIDENCE_SOURCES) collect(firstTargets, 1, MAX_EVIDENCE_SOURCES)
@@ -436,22 +440,22 @@ export async function dreamNotebook(
   signal?: AbortSignal,
 ): Promise<DreamResult> {
   const now = opts.now ?? new Date()
-  // 15.2：默认关 / sidecar 为空时 signalActive=false，下面所有信号相关分支都不生效，输出逐字节不变
+  // 15.2: off by default / empty sidecar means signalActive=false; all signal branches are inert and output byte-identical
   const recallSignal = readRecallSignal(cfg)
   const signalActive = hasRecallSignal(recallSignal)
   const windowDays = windowDaysOf(cfg, now, opts.days)
   const sinceMs = now.getTime() - windowDays * 86_400_000
 
-  // 顺序跑：两个 zk 进程同时补索引会撞 SQLite 写锁（lint 里同样处理）
+  // Run sequentially: two zk processes refreshing the index at once collide on SQLite write lock (same in lint)
   const scan = await scanNotes(cfg, {}, signal)
   const notes = scan.notes
-  // 全图在 10k 上 26–31 s / 17 MB：超过预算就不建，并显式告诉调用方。
-  // 预算来自配置（设置页可调）；opts.graphBudget 只给测试覆盖。
+  // Full graph on 10k takes 26–31 s / 17 MB: over budget it is skipped and reported explicitly.
+  // Budget comes from config (settings-tunable); opts.graphBudget is test override only.
   const graphBudget = Math.max(0, Math.trunc(opts.graphBudget ?? cfg.graphBudgetNotes ?? GRAPH_BUDGET_NOTES))
   const graphReady = notes.length <= graphBudget
   const edges = graphReady ? (await graphEdges(cfg, signal)).edges : []
 
-  // 入链来源按目标分组：既算「被引几次」，也给 dream 一份上下文（谁在引它）
+  // Group inbound sources by target: counts citations and gives dream context (who cites it)
   const inbound = new Map<string, string[]>()
   for (const edge of edges) {
     if (edge.sourcePath === edge.targetPath) continue
@@ -461,8 +465,8 @@ export async function dreamNotebook(
   }
   const citedOf = (n: NoteRecord): number => inbound.get(n.path)?.length ?? 0
 
-  // 使用信号：日记是本插件里唯一「按时间记录真实工作」的层，正好当召回日志用。
-  // 零新增状态：来源路径与日期都在已载入的 notes / edges 里。
+  // Usage signal: journals are the only layer recording real work over time, perfect as a recall log.
+  // No new state: source paths and dates are already in loaded notes / edges.
   const byPath = new Map(notes.map((n) => [n.path, n]))
   const usageCache = new Map<string, Pick<DreamCandidate, 'dailyMentions' | 'daysMentioned' | 'lastMentioned'>>()
   const usageOf = (rel: string): Pick<DreamCandidate, 'dailyMentions' | 'daysMentioned' | 'lastMentioned'> => {
@@ -471,8 +475,8 @@ export async function dreamNotebook(
     const sources = (inbound.get(rel) ?? []).filter((p) => isUnder(p, cfg.dailyDir))
     const dates = new Set<string>()
     for (const source of sources) {
-      // 日记的文件名就是日期（zk 的 created 是文件创建时间，补写旧日记时会全是今天）；
-      // 文件名不是日期形状（自定义模板）才退回 created。
+      // Journal filename is the date (zk's created is file creation time, so backfilled old entries would all be today);
+      // fall back to created only when filename is not date-shaped (custom templates).
       const stem = path.basename(source, path.extname(source))
       const day = /^\d{4}-\d{2}-\d{2}$/.test(stem) ? stem : localDate(byPath.get(source)?.created ?? '')
       if (day) dates.add(day)
@@ -515,9 +519,9 @@ export async function dreamNotebook(
   const alreadyPromoted: DreamCandidate[] = []
   const rejected: DreamRejection[] = []
   for (const note of windowNotes) {
-    // 日记不是晋升候选：它的「未完成项」走 dailyLooseEnds，报成「无标签」只会制造噪音
+    // Journals are not promotion candidates: their loose ends go to dailyLooseEnds; reporting "no tags" only adds noise
     if (isUnder(note.path, cfg.dailyDir)) continue
-    // 已经进 MEMORY 的先说：否则每周原样重复，仪式几次之后就没人看了
+    // Report already-in-MEMORY first: otherwise the same notes repeat weekly and soon nobody looks
     const by = promoted.get(noteKey(note))
     if (by) {
       alreadyPromoted.push(candidateOf(note, by))
@@ -531,7 +535,7 @@ export async function dreamNotebook(
     newNotes.push(candidateOf(note, ''))
   }
 
-  // 窗口外仍未晋升、且过机械门的：按被引数排，别让「漏做一次」变成永久掉队
+  // Outside window, unpromoted, passing mechanical gate: sort by citations so missing one run never drops them forever
   const backlogNotes = notes
     .filter((n) => {
       if (isUnder(n.path, cfg.dailyDir)) return false
@@ -556,10 +560,9 @@ export async function dreamNotebook(
     }
   }
 
-  // 排序说明：先看「被日记提过几天」—— 跨天复现比同一天多次更强；同一天多篇日记
-  // 再按 dailyMentions 排，入链数只是最后的次序。没有日记的库两项都是 0，
-  // 排序自动退回原来的 cited 降序（行为兼容）。
-  // 15.2：信号生效时先按「召回跨天数 → 查询多样性」；全 0 时下面的次序与原排序完全一致。
+  // Sort note: days mentioned across journals beats repeated mentions on one day; then dailyMentions;
+  // inbound count is last tie-breaker. Libraries without journals have both zeros and fall back to cited desc (compatible).
+  // 15.2: when signal active, first recall day span → query diversity; when all zero the order matches original exactly.
   const topCited: DreamCited[] = notes
     .map((n) => {
       const r = recallSignal.byPath[n.path]
@@ -578,8 +581,8 @@ export async function dreamNotebook(
     )
     .slice(0, TOP_CITED)
 
-  // 15.2 审计流：固定比例、与分数无关、确定性（不看 cited / 日期，只按 path 字母序等距取样）。
-  // 仅信号生效时出现，且从窗口外积压里抽 —— 没被召回过的笔记否则永远拿不到「其实有用」的证据。
+  // 15.2 audit stream: fixed rate, score-independent, deterministic (ignores cited / date, samples evenly by path order).
+  // Only appears with active signal and samples from outside-window backlog — otherwise never-recalled notes never get "actually useful" evidence.
   const auditSamples: DreamCandidate[] = []
   if (signalActive) {
     const pool = [...backlogNotes].sort((a, b) => a.path.localeCompare(b.path))
@@ -587,7 +590,7 @@ export async function dreamNotebook(
     for (let i = 0; i < pool.length; i += step) auditSamples.push(candidateOf(pool[i]!, ''))
   }
 
-  // 依据回对：没有活 MEMORY 条目时返回 null，下面整键不出现
+  // Evidence lookup: returns null with no live MEMORY entries, so the whole key is omitted below
   const evidence = evidenceOfMemory(cfg, notes)
 
   return {
@@ -599,7 +602,7 @@ export async function dreamNotebook(
     scanLimit: scan.limit,
     graphSkipped: !graphReady,
     graphBudget,
-    // 只读计数：老笔记 / 日记没有 id 属预期，日记按日期命名、路径天然稳定，不计入
+    // Read-only count: old notes / journals lacking id is expected; journals are date-named with naturally stable paths, excluded
     missingId: notes.filter((n) => !n.id && !isUnder(n.path, cfg.dailyDir)).length,
     counts: {
       window: windowNotes.length,
@@ -618,7 +621,7 @@ export async function dreamNotebook(
     dailyLooseEnds,
     memory: memoryUsage(cfg),
     retireCandidates: retireCandidatesOf(cfg, notes, now, recallSignal, scan.completeness),
-    // 依据回对：条件出现（没有活 MEMORY 条目时整键不出现），只给材料，绝不进注入载荷
+    // Evidence lookup: conditional key (omitted with no live MEMORY entries), material only, never injected
     ...(evidence ? { evidence } : {}),
     ...(signalActive ? { auditSamples } : {}),
   }

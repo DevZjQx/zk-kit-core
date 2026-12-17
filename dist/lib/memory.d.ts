@@ -3,168 +3,169 @@ import type { MemoryFormatDebt, MemoryOrderDebt } from './memory-format.ts';
 import { type RecallSignal } from './recall-signal.ts';
 import { PERSONA_META_FILES } from './meta.ts';
 import type { MetaName } from './meta.ts';
-/** vault 根目录下、按优先级排列的三份 meta 文件（定义在 lib/meta.ts，这里只挂个本地名） */
+/** The three priority-ordered meta files at vault root (defined in lib/meta.ts; local alias only) */
 export declare const META_FILES: readonly ["AGENTS.md", "USER.md", "MEMORY.md"];
 export type { MetaName };
 export interface MemoryFileInfo {
     name: MetaName;
     present: boolean;
-    /** 实际进入载荷的词数（截断后） */
+    /** Words actually entering payload (after truncation) */
     words: number;
-    /** 磁盘原词数（含退役条目）—— 展示「原 X」时先减 retiredWords，才只反映截断 */
+    /** Original disk word count (including retired entries) — subtract retiredWords before showing "was X" so it reflects truncation only */
     originalWords: number;
-    /** 退役条目占掉的词数（磁盘保留、注入省略；只有 MEMORY.md 可能 > 0） */
+    /** Words occupied by retired entries (kept on disk, omitted from injection; only MEMORY.md can be > 0) */
     retiredWords: number;
 }
-/** 人格文件（PERSONA.md）的一份 */
+/** One persona file (PERSONA.md) */
 export interface PersonaFileInfo {
     name: (typeof PERSONA_META_FILES)[number];
     present: boolean;
     words: number;
 }
-/** 人格段：永远注入、不参与 MEMORY 截断；超上限只告警 */
+/** Persona segment: always injected, not part of MEMORY truncation; over cap only warns */
 export interface PersonaSegment {
     present: boolean;
-    /** 人格正文词数（含 `## PERSONA.md` 标题，不含告警行）—— 上限判断用这个 */
+    /** Persona body word count (including `## PERSONA.md` heading, excluding notice lines) — used for cap check */
     contentWords: number;
-    /** 人格段在载荷里的总词数（contentWords + 告警行） */
+    /** Total persona segment words in payload (contentWords + notice lines) */
     words: number;
-    /** 告警行占的词数（0 = 没超人格上限） */
+    /** Words in notice lines (0 = under persona cap) */
     noticeWords: number;
     budget: number;
     overBudget: boolean;
-    /** contentWords - budget（0 = 没超）；各处显示统一用它，别拿 words 做减法 */
+    /** contentWords - budget (0 = not over); use this everywhere instead of subtracting words */
     overWords: number;
     files: PersonaFileInfo[];
 }
 export interface MemoryPayload {
-    /** 可直接注入的完整文本；人格 + 记忆都不存在时是空串 */
+    /** Complete injectable text; empty string when both persona and memory are absent */
     text: string;
     words: number;
     budget: number;
-    /** words / budget（两位小数；> 1 = 超预算，通常是 AGENTS.md 自己就超了） */
+    /** words / budget (two decimals; > 1 = over budget, usually AGENTS.md itself) */
     ratio: number;
-    /** 被截掉的正文词数（不含目录；0 = 完整注入） */
+    /** Body words truncated (excluding TOC; 0 = fully injected) */
     truncatedWords: number;
-    /** 退役条目的词数（磁盘保留、注入省略；不算截断） */
+    /** Words in retired entries (kept on disk, omitted from injection; not truncation) */
     retiredWords: number;
-    /** 退役条目的条数（与 `zk_lint.memoryLinks.retired` 同一口径） */
+    /** Retired entry count (same rule as `zk_lint.memoryLinks.retired`) */
     retiredEntries: number;
-    /** 截断目录占用的词数（0 = 没有目录） */
+    /** Words used by truncation TOC (0 = no TOC) */
     tocWords: number;
-    /** 记忆的格式债（与注入提示、`zk_lint` 同一个 `memoryFormatDebt`）：退役条目不算 */
+    /** Memory format debt (same `memoryFormatDebt` as injection hints and `zk_lint`): retired entries excluded */
     formatDebt: MemoryFormatDebt;
-    /** 位置债（与注入提示、记忆页、`zk_lint` 同一个 `memoryOrderDebt`）：只报告，不改文件 */
+    /** Ordering debt (same `memoryOrderDebt` as injection hints, memory page, `zk_lint`): report only, never edit files */
     orderDebt: MemoryOrderDebt;
-    /** AGENTS.md 的模板版本；0 = 没有标记，或根本没有 AGENTS.md（记忆页用 `files[].present` 区分）。只读首行标记，不跑 lint */
+    /** AGENTS.md template version; 0 = no marker or no AGENTS.md (memory page uses `files[].present` to distinguish). Reads marker only, no lint */
     templateVersion: number;
     files: MemoryFileInfo[];
     persona: PersonaSegment;
-    /** 模型真正收到的总量（countWords(text)，含框 / 做梦提醒 / notice / 人格告警） */
+    /** Total the model actually receives (countWords(text), including frame / dream reminder / notice / persona notices) */
     totalWords: number;
-    /** totalWords - 人格正文 - 记忆内容：框、做梦提醒、notice 与人格告警的开销 */
+    /** totalWords - persona body - memory content: overhead of frame, dream reminder, notices, and persona notices */
     overheadWords: number;
 }
-/** 给 doctor / 设置页共用：`AGENTS 193 · USER 30 · MEMORY 22（原 82）（退役 10）`。
- *  「原 X」只反映截断（已扣退役）；退役是磁盘保留、注入省略，单列一个括号 —— 两者不再混成一个数。 */
+/** Shared by doctor / settings: `AGENTS 193 · USER 30 · MEMORY 22 (was 82) (retired 10)`.
+ *  "was X" reflects truncation only (retired already subtracted); retired entries are kept on disk and omitted,
+ *  listed in their own parentheses — never mixed into one number. */
 export declare function formatFileShares(files: MemoryFileInfo[], tocWords?: number): string;
-/** 词数：CJK 按 2 字 1 词，其余按空白切分 */
+/** Word count: CJK counts 2 chars = 1 word, everything else splits on whitespace */
 export declare function countWords(text: string): number;
 /**
- * 生成注入载荷。纯读文件，不调 zk、不建目录：笔记本不存在时返回空载荷。
+ * Build the injection payload. Pure file reads, no zk, no mkdir: returns empty payload if notebook does not exist.
  *
- * 宿主把它挂在系统提示的 text 函数上 —— **每个 step 都会重新求值**。所以这里带一层
- * 按文件指纹失效的缓存：文件没变（最常见的连续 step）就整个载荷复用，不再重复读盘
- * 与重算词数；改动 MEMORY.md 后下一次求值立刻看得见新内容。
+ * The host attaches this to the system prompt's text function — **re-evaluated every step**. So there is a
+ * fingerprint-invalidated cache: unchanged files (the common consecutive-step case) reuse the payload without
+ * rereading or recounting; editing MEMORY.md is visible on the next evaluation.
  *
- * @param cfg - 当前配置（只用到 notebook 与 memoryBudgetWords）
- * @returns 载荷；`text === ''` 表示没有可注入的内容
+ * @param cfg - current config (only notebook and memoryBudgetWords are used)
+ * @returns payload; `text === ''` means nothing to inject
  */
 export declare function buildMemoryPayload(cfg: Config): MemoryPayload;
 export interface MemoryUsage {
-    /** 记忆内容词数（含「记忆已用」提示行，不含框 / 做梦提醒 / notice / 人格）—— 与 `payload.words` 同源 */
+    /** Memory content words (including "memory uses" notice, excluding frame / dream reminder / notice / persona) — same source as `payload.words` */
     words: number;
-    /** 人格段总词数（含告警行；0 = 未启用）—— 单独注入，不计入记忆预算 */
+    /** Persona segment total words (including notices; 0 = not enabled) — injected separately, not in memory budget */
     personaWords: number;
-    /** 模型真正收到的总量：人格、框、做梦提醒、截断 notice 都在里面 */
+    /** Total actually received by the model: persona, frame, dream reminder, truncation notice all included */
     totalWords: number;
     budget: number;
-    /** budget - (totalWords - personaWords)，**可以为负**：记忆内容没超、加上提示超了 */
+    /** budget - (totalWords - personaWords), **can be negative**: memory content fits but notices push over */
     headroom: number;
-    /** 格式债：与 `zk_lint.memoryLinks` 的 undated / unlinked 同一份 `memoryFormatDebt` */
+    /** Format debt: same `memoryFormatDebt` as `zk_lint.memoryLinks` undated / unlinked */
     undated: number;
     unlinked: number;
-    /** 退役条目数（与 `zk_lint.memoryLinks.retired` 同一口径） */
+    /** Retired entry count (same rule as `zk_lint.memoryLinks.retired`) */
     retired: number;
     files: MemoryFileInfo[];
 }
 /**
- * 记忆用量。只是 `buildMemoryPayload` 的投影 —— 不重读、不重算，
- * 否则就是第三个计数口径，doctor / 设置页 / dream 三处迟早对不上。
+ * Memory usage. Just a projection of `buildMemoryPayload` — no reread, no recount,
+ * otherwise it becomes a third counting rule and doctor / settings / dream eventually disagree.
  */
 export declare function memoryUsage(cfg: Config): MemoryUsage;
-/** 下一个会被预算挤掉的 MEMORY 条目；纯预告，磁盘不动 */
+/** Next MEMORY entry squeezed out by budget; preview only, disk untouched */
 export interface MemoryDropCandidate {
-    /** 条目首行摘要（与截断目录同口径，最多 40 字） */
+    /** First-line summary (same rule as truncation TOC, up to 40 chars) */
     title: string;
-    /** 能解析出的日期；没有是空串 */
+    /** Parseable date; empty string if none */
     date: string;
     words: number;
-    /** 为什么轮到它：最旧 / 同日按位置 / 没日期只能按位置 */
+    /** Why it is chosen: oldest / same-date by position / undated so position only */
     reason: 'oldest' | 'same-date' | 'undated';
 }
 export interface MemoryCapacity {
-    /** payload.words：记忆内容词数 */
+    /** payload.words: memory content word count */
     words: number;
-    /** payload.totalWords：模型真正收到的总载荷 */
+    /** payload.totalWords: total payload the model actually receives */
     totalWords: number;
     budget: number;
-    /** 与 memoryUsage 同口径：budget - (totalWords - personaWords)，可为负 */
+    /** Same rule as memoryUsage: budget - (totalWords - personaWords), can be negative */
     headroom: number;
-    /** proposed_entry / extra_words 折算出的新增词数 */
+    /** Added words from proposed_entry / extra_words */
     extraWords: number;
-    /** 再加这些词会不会触发截断（headroom 已为负时任何新增都会） */
+    /** Whether adding these words triggers truncation (any addition does when headroom is negative) */
     wouldTruncate: boolean;
     dropCandidates: MemoryDropCandidate[];
-    /** 格式债标签：undated / unlinked / retired，只列非零的 */
+    /** Format debt labels: undated / unlinked / retired, non-zero only */
     format: string[];
-    /** 与最旧日期相同的活条目数（同日时实际由位置决胜） */
+    /** Live entries sharing the oldest date (ties decided by position in practice) */
     sameDateCount: number;
     suggestion: string;
 }
 export interface MemoryCapacityOptions {
-    /** 打算写进 MEMORY.md 的新条目；按 countWords 折算词数 */
+    /** New entry intended for MEMORY.md; converted by countWords */
     proposedEntry?: string;
-    /** 直接给新增词数（给了就不按 proposedEntry 重算） */
+    /** Direct added word count (when given, proposedEntry is not counted) */
     extraWords?: number;
 }
-/** 参与丢弃排序的一行活条目：原文、在 MEMORY.md 条目序列里的位置、能解析出的日期 */
+/** A live entry participating in eviction order: text, position in MEMORY.md entry sequence, parseable date */
 export interface MemoryEvictionRow {
     entry: string;
-    /** 在条目序列里的位置（0 起）：同日 / 无日期时按位置决胜用 */
+    /** Position in entry sequence (0-based): tiebreaker for same-date / undated */
     index: number;
-    /** 条目日期（YYYY-MM-DD）；没有是 null */
+    /** Entry date (YYYY-MM-DD); null if none */
     date: string | null;
 }
 /**
- * 「同日按最后召回时间」决胜是否生效：召回信号开启（15.2）且确实有条目带召回时间。
- * 只传 signal 时行为与 0.9 逐字节一致 —— 变化只发生在显式开信号的人身上。
+ * Whether "same-day tiebreak by last recall" applies: recall signal on (15.2) and some entry has a recall time.
+ * With only signal passed, behavior is byte-identical to 0.9 — changes affect only users explicitly enabling signal.
  */
 export declare function recallTieOf(rows: ReadonlyArray<{
     entry: string;
 }>, signal?: RecallSignal): boolean;
 /**
- * 活条目丢弃顺序（与注入截断的 oldestIndex 同一套决胜键）：
- * 有日期按最旧；同日期按「越久没被召回越先丢」（信号开启且可比时），否则按位置靠后的先丢；
- * 没日期退回尾部（也是位置靠后先丢）。不改输入数组，返回新数组。
+ * Live-entry eviction order (same tiebreak keys as oldestIndex in injection truncation):
+ * dated oldest first; same date drops least recently recalled first (when signal on and comparable),
+ * otherwise later position first; undated falls back to tail (also later position first). Input untouched; returns new array.
  */
 export declare function evictionOrderOf<T extends MemoryEvictionRow>(rows: readonly T[], signal?: RecallSignal): T[];
-/** 条目首行摘要（dropCandidates.title 用这份口径）：压空白、截 max 字 */
+/** Entry first-line summary (for dropCandidates.title): collapse whitespace, truncate to max chars */
 export declare function memoryEntryTitle(entry: string, max?: number): string;
 /**
- * 「改 MEMORY 之前」的容量快照：复用 `buildMemoryPayload` / `memoryUsage` 的投影，不新增计数口径；
- * 条目解析复用 `splitMemoryEntries` / `entryDate` / `isRetiredEntry`，与截断、`zk_lint` 同一份。
- * 纯读：不跑 zk、不写文件。同日 tie 与实际截断同一套键：召回信号生效时
- * 按最后召回时间（越久没被召回越先丢），否则按位置靠后 —— 预告与真丢弃不会再分叉。
+ * Capacity snapshot "before editing MEMORY": projection of `buildMemoryPayload` / `memoryUsage`, no new counting rule;
+ * entry parsing reuses `splitMemoryEntries` / `entryDate` / `isRetiredEntry`, same as truncation and `zk_lint`.
+ * Read-only: no zk, no file writes. Same-day ties use same keys as actual truncation: with recall signal on,
+ * by last recall time (least recently recalled dropped first), otherwise later position — preview and actual never diverge.
  */
 export declare function memoryCapacity(cfg: Config, opts?: MemoryCapacityOptions): MemoryCapacity;

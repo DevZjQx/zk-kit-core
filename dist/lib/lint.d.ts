@@ -3,14 +3,14 @@ import type { Completeness, GraphEdge, NoteRecord } from './zk.ts';
 import { normalizeTitle } from './wikilink.ts';
 import type { TimelineIssue, TimelineIssueKind } from './timeline.ts';
 import type { TagHit } from './similar.ts';
-/** 每类最多回多少条；总数另给 */
+/** Max items returned per category; totals reported separately */
 export declare const MAX_ITEMS = 50;
 export interface LintEntry {
     title: string;
     path: string;
 }
 export interface LintStaleEntry extends LintEntry {
-    /** 最后一次修改的日期（YYYY-MM-DD） */
+    /** Last modified date (YYYY-MM-DD) */
     modified: string;
 }
 export interface LintParseEntry {
@@ -36,122 +36,122 @@ export interface LintDuplicateBucket {
         paths: string[];
     }>;
 }
-/** 疑似重复（改一两个字）：与全等重名分开报，避免确定的问题和猜测混在一起 */
+/** Near-duplicates (one or two chars different): reported separately from exact duplicates so facts and guesses never mix */
 export interface LintSimilarGroup {
     titles: string[];
     paths: string[];
     /**
-     * 字符二元组 Jaccard（0–1）；「短串被长串包含」命中时按下限 0.6 记 ——
-     * 否则 0.5 的分数会让「已经报了」看起来自相矛盾。
+     * Character-bigram Jaccard (0–1); containment matches report the 0.6 floor —
+     * otherwise a 0.5 score would make an already-reported match look contradictory.
      */
     score: number;
 }
 export interface LintSimilarBucket {
     total: number;
-    /** true = 候选太多只看了一部分 / 笔记扫描触顶：只漏报，不误报 */
+    /** true = too many candidates, only some compared / note scan limit hit: can only miss, never false-positive */
     truncated: boolean;
     /**
-     * complete = 所有同目录对都算过；partial = 有组被 SIMILAR_GROUP_MAX 截断或扫描触顶；
-     * unknown = 扫描结果无法解析（scanNotes 给的）
+     * complete = all same-directory pairs compared; partial = a group was cut by SIMILAR_GROUP_MAX or scan limit hit;
+     * unknown = scan output unparseable (from scanNotes)
      */
     completeness: Completeness;
-    /** 因超过 SIMILAR_GROUP_MAX 而只比较了前 300 篇的组数（不是被丢的条目数） */
+    /** Number of groups that exceeded SIMILAR_GROUP_MAX and only compared first 300 notes (not dropped entries) */
     droppedGroups: number;
     items: LintSimilarGroup[];
 }
 export interface LintOneWayEntry extends LintEntry {
-    /** 没有回链的来源（笔记本相对路径）；一个目标可以有多条。linksOnly 时只含 Links 小节来源 */
+    /** Sources without backlinks (notebook-relative); a target may have several. linksOnly includes Links-section sources only */
     from: string[];
-    /** 来源把链接写在哪：links = `## Links` / `## 链接` 小节，body = 正文引用，mixed = 两者都有；linksOnly 时恒为 links */
+    /** Where sources wrote the link: links = `## Links` section, body = body reference, mixed = both; always links when linksOnly */
     where: 'links' | 'body' | 'mixed';
 }
 export interface LintOneWayTypeCount {
-    /** 来源笔记的 type（flat 库 / 老笔记没有 type 记作 `-`） */
+    /** Source note type (flat vaults / old notes without type use `-`) */
     from: string;
-    /** 目标笔记的 type */
+    /** Target note type */
     to: string;
-    /** 这一类有多少条单向边 */
+    /** Number of one-way edges in this type pair */
     edges: number;
 }
 export interface LintOneWayBucket {
-    /** 需要人看一眼的**目标笔记数**：已剔除只有出处链的目标（除非 includeProvenance） */
+    /** **Target note count** needing human review: targets with only provenance links excluded (unless includeProvenance) */
     total: number;
-    /** 上面那些目标身上的单向边数：一个目标可能被多条边指向 */
+    /** One-way edge count on those targets: one target may have several incoming edges */
     edges: number;
-    /** 正文引用的单向边数；linksOnly 时这些边只计数、不列出 */
+    /** One-way edges from body references; when linksOnly these are counted but not listed */
     bodyOnly: number;
-    /** true = 只列 Links 小节的单向边（正文引用只进 bodyOnly） */
+    /** true = list only Links-section one-way edges (body references go to bodyOnly only) */
     linksOnly: boolean;
     /**
-     * 出处链（concept ↔ source 的跨类型边）：只计数、默认不列。
+     * Provenance links (cross-type concept ↔ source edges): counted only, not listed by default.
      *
-     * 为什么单列：这本库 11-01 / 11-05 / 11-08 三次裁决「概念↔来源本来有向，补成互指清单检索价值为零」，
-     * 而它一直是单向链接里最大的一类。每次周审都重报同一批已裁决的边，等于把复核预算税掉。
-     * 想全看就 `include_provenance: true`。
+     * Why separate: three decisions (11-01 / 11-05 / 11-08) ruled "concept ↔ source is inherently directional;
+     * making them mutual adds zero search value", yet they were always the largest one-way category. Re-reporting the same
+     * settled edges every weekly review taxes review budget. Use `include_provenance: true` to list all.
      */
     provenance: {
         targets: number;
         edges: number;
     };
-    /** true = items 里也列出处链（默认 false） */
+    /** true = also list provenance links in items (default false) */
     includeProvenance: boolean;
-    /** 边数按 (来源类型 → 目标类型) 拆分，降序：让「哪一类值得动」一眼可见（linksOnly 时只算 Links 小节的边） */
+    /** Edge counts split by (source type → target type), descending: makes "which kind is worth fixing" obvious (linksOnly counts Links edges only) */
     byType: LintOneWayTypeCount[];
     /**
-     * true = 单向链接的边集不完整：小库是 `zk graph` 触到 `--limit`，大库是按篇反查触到
-     * 目标数 / 子进程预算。与 `truncated`（笔记扫描）不同：那边少一篇只会漏报，
-     * 这边**缺一条回链边就会把双向误判成单向** —— 触顶必须显式报出来。
+     * true = one-way edge set incomplete: small library hit `--limit` on `zk graph`, large library hit target / child-process
+     * budget. Unlike `truncated` (note scan), where missing a note only underreports, here **one missing backlink edge turns a
+     * mutual link into one-way** — hitting a limit must be explicit.
      */
     edgesTruncated: boolean;
-    /** true = items 被 `oneWayMax` 截断（total 仍是全量） */
+    /** true = items truncated by `oneWayMax` (total is still full) */
     itemsTruncated: boolean;
-    /** 上面那条的三种写法：partial = 边集不完整；unknown = 老 zk 连是否触顶都判断不了 */
+    /** Tri-state for the above: partial = edge set incomplete; unknown = old zk cannot even tell if limit hit */
     completeness: Completeness;
     items: LintOneWayEntry[];
 }
 export interface LintMemoryLink {
-    /** 哪个 meta 文件里的链接（MEMORY.md / USER.md） */
+    /** Which meta file the link is in (MEMORY.md / USER.md) */
     source: string;
-    /** 链接所在条目的首行（压空白后最多 100 字，方便定位） */
+    /** First line of the entry containing the link (whitespace collapsed, max 100 chars, for locating) */
     entry: string;
-    /** `[[...]]` 里的目标 */
+    /** Target inside `[[...]]` */
     link: string;
-    /** missing = 文件不存在；superseded = 已归档 / 已标废弃 */
+    /** missing = file absent; superseded = archived / marked superseded */
     reason: 'missing' | 'superseded';
-    /** 命中路径（superseded 时指向归档位置；missing 时为空串） */
+    /** Hit path (archive location when superseded; empty string when missing) */
     path: string;
 }
 export interface LintMemoryStale {
-    /** 条目首行（压空白后最多 100 字） */
+    /** Entry first line (whitespace collapsed, max 100 chars) */
     entry: string;
-    /** 条目里的日期（YYYY-MM-DD） */
+    /** Date in entry (YYYY-MM-DD) */
     date: string;
     age: number;
 }
 export interface LintMemoryBucket {
-    /** 实际读到的记忆文件数（0 = 还没启用记忆层，不报这一项） */
+    /** Memory files actually read (0 = memory layer not enabled, do not report this item) */
     files: number;
-    /** 扫到的 `[[链接]]` 总数 */
+    /** Total `[[links]]` scanned */
     links: number;
-    /** 失效链接数 */
+    /** Broken link count */
     total: number;
-    /** 活条目里没有任何 `[[链接]]` 的条数（无法核对）；退役行不计，口径同 `memoryFormatDebt` */
+    /** Live entries with no `[[links]]` (cannot verify); retired lines excluded, same rule as `memoryFormatDebt` */
     unlinked: number;
-    /** MEMORY.md 活条目里首行没有 `YYYY-MM-DD` 的条数；退役行不计，口径同 `memoryFormatDebt` */
+    /** Live MEMORY.md entries without `YYYY-MM-DD` on first line; retired lines excluded, same rule as `memoryFormatDebt` */
     undated: number;
-    /** 位置债：日期新于其上方所有带日期条目的活条目数（>0 = 新条目没写顶部），口径同 `memoryOrderDebt` */
+    /** Ordering debt: live entries newer than every dated entry above them (>0 = new entry not at top), same rule as `memoryOrderDebt` */
     outOfOrder: number;
-    /** 最新日期那条在活条目里的位置（1-based；0 = 没有带日期的活条目） */
+    /** Position of newest dated entry among live entries (1-based; 0 = no dated live entries) */
     newestAt: number;
-    /** 最旧日期那一档的活条目数（>1 = 按日期丢最旧不唯一，由位置决胜） */
+    /** Live entries at the oldest date (>1 = "drop oldest by date" ambiguous, position decides) */
     oldestTies: number;
-    /** 最旧日期 YYYY-MM-DD；没有带日期的活条目时为空串 */
+    /** Oldest date YYYY-MM-DD; empty string when no dated live entries */
     oldestDate: string;
-    /** 以 `- [superseded …]` 开头的退役条目数（只报告；注入从 0.9 起省略它们） */
+    /** Retired entries starting with `- [superseded ...]` (report only; injection omits them since 0.9) */
     retired: number;
-    /** 退役行里的 `→ [[新结论]]` 解析不到活笔记的条数 */
+    /** Retired lines whose `→ [[new conclusion]]` does not resolve to a live note */
     retiredBroken: number;
-    /** 有日期但超过阈值没复核的条目：只报告，不判断还有没有用 */
+    /** Dated entries not reviewed within threshold: report only, never judge usefulness */
     stale: {
         total: number;
         staleDays: number;
@@ -161,14 +161,14 @@ export interface LintMemoryBucket {
 }
 export interface LintIncompleteEntry {
     path: string;
-    /** 缺的字段名（type / status / authority） */
+    /** Missing field names (type / status / authority) */
     missing: string[];
 }
 export interface LintIncompleteBucket {
     total: number;
-    /** true = 笔记扫描触到上限，这一桶只覆盖了载入的那些 */
+    /** true = note scan limit hit; this bucket covers loaded notes only */
     truncated: boolean;
-    /** 按缺哪个字段分别计数（一条可以同时缺多个） */
+    /** Count per missing field (one note may miss several) */
     byField: {
         type: number;
         status: number;
@@ -177,20 +177,20 @@ export interface LintIncompleteBucket {
     items: LintIncompleteEntry[];
 }
 export interface LintTagGroup {
-    /** 忽略大小写后同形的标签（按出现次数降序） */
+    /** Tags identical ignoring case (by count descending) */
     variants: string[];
     total: number;
 }
 export interface LintTagSingleton {
-    /** 只出现过一次的标签 */
+    /** Tags appearing only once */
     tag: string;
-    /** 已有的近义标签（篇数 ≥ 2 的才算），按篇数降序、最多 2 条；空数组 = 没找到 */
+    /** Existing similar tags (count ≥ 2 only), by count descending, up to 2; empty array = none found */
     suggest: TagHit[];
 }
 export interface LintTagBucket {
-    /** 不同标签的总数 */
+    /** Total distinct tags */
     total: number;
-    /** false = 标签少于阈值，不做卫生检查（小库的噪音没有价值） */
+    /** false = fewer tags than threshold, skip hygiene checks (noise in small libraries has no value) */
     reported: boolean;
     caseVariants: {
         total: number;
@@ -202,305 +202,308 @@ export interface LintTagBucket {
     };
 }
 export interface LintTemplateBucket {
-    /** 根目录是否有 AGENTS.md */
+    /** Whether AGENTS.md exists at root */
     present: boolean;
-    /** 0 = 没有版本标记（旧模板 / 手写） */
+    /** 0 = no version marker (old template / handwritten) */
     version: number;
     current: number;
-    /** true = 有 AGENTS.md，但版本不是当前模板，或标记与正文不符 */
+    /** true = AGENTS.md exists but version is not current template, or marker does not match body */
     stale: boolean;
     /**
-     * true = 标记写着当前版本，但正文仍含旧版内容（疑似只改了版本号）。
-     * 此时 `stale` 也为 true，且给 `currentText`，让 agent 有东西可合并。
+     * true = marker claims current version but body still has old content (likely only version number changed).
+     * `stale` is also true and `currentText` is provided so the agent has content to merge.
      */
     mismatch?: boolean;
-    /** `mismatch` 的人读原因（缺了什么 / 还留着什么） */
+    /** Human-readable mismatch reason (what is missing / what remains) */
     mismatchDetail?: string;
     /**
-     * `version < current`（旧版 / 无标记）或 `mismatch` 时给出当前结构对应的模板全文。
+     * For `version < current` (old / unmarked) or `mismatch`, include the full template for the current structure.
      *
-     * 为什么塞进结果：插件装进 DSH 后，docs 在 profile 的 node_modules 里，agent 的 Read 未必够得着
-     * （工作区外的读会被策略拦掉），而旧通知里的相对路径会逼它先搜几次。模板全文跟着工具结果走，
-     * 模型一次就能拿到要合并的内容，不依赖任何文件路径。
+     * Why embed it: after the plugin is installed in DSH, docs live in the profile's node_modules and the agent's Read may
+     * not reach them (reads outside workspace are policy-blocked), while relative paths in old notices force searches first.
+     * Template text travels with the tool result so the model gets mergeable content in one call without file paths.
      *
-     * `version > current` 时不给：那说明用户升过更新的插件（或手写了更高标记），这时插件才是旧的那个，
-     * 把当前版本的模板递过去等于让 agent 把规则改回去。
+     * Omitted when `version > current`: the user upgraded the plugin or hand-wrote a higher marker, so the plugin is the old one;
+     * handing over the current template would make the agent revert rules.
      */
     currentText?: string;
     /**
-     * WORKFLOW.md 的版本核对：与 AGENTS.md 分开算（一份文件一个号）。
-     * 缺文件 = 未启用（flat 不写这一页），不报。只报告，不覆盖。
+     * WORKFLOW.md version check: separate from AGENTS.md (one number per file).
+     * Missing file = not enabled (flat does not write this page), not reported. Report only, never overwrite.
      */
     workflow: LintWorkflowBucket;
 }
 /**
- * WORKFLOW.md 的版本桶。`legacyMark` 表示首行还是 v12 及更早的共用标记
- * `<!-- zdiary-template: vN -->` —— 那时两份文件共用一个号，只升 AGENTS 的人不会想到动它。
+ * WORKFLOW.md version bucket. `legacyMark` means first line still uses the shared marker from v12 and earlier
+ * `<!-- zdiary-template: vN -->` — both files shared one number then, and someone bumping AGENTS would not think to touch it.
  */
 export interface LintWorkflowBucket {
     present: boolean;
-    /** 0 = 没有新版标记（含旧共用标记） */
+    /** 0 = no new marker (including legacy shared marker) */
     version: number;
     current: number;
     stale: boolean;
-    /** true = 首行是旧的 `zdiary-template` 标记 */
+    /** true = first line is legacy `zdiary-template` marker */
     legacyMark?: boolean;
-    /** 标记与正文不符的人读原因 */
+    /** Human-readable reason marker and body disagree */
     detail?: string;
-    /** stale 且版本不比插件新时给当前模板全文（agent 读不到包内 docs，只能跟着结果走） */
+    /** When stale and version not newer than plugin, include current template text (agent cannot read package docs; results carry it) */
     currentText?: string;
 }
-/** 人格体检（missing / old / newer / mismatch / placeholder） */
+/** Persona checks (missing / old / newer / mismatch / placeholder) */
 export interface LintPersonaIssue {
     file: 'PERSONA.md';
     kind: 'missing' | 'old' | 'newer' | 'mismatch' | 'placeholder';
-    /** 人读说明（old / newer 带当前 / 盘上版本；mismatch 带不符原因；placeholder 带占位符清单） */
+    /** Human-readable detail (old / newer include current / on-disk version; mismatch includes reason; placeholder lists placeholders) */
     detail: string;
 }
 export interface LintPersonaBucket {
     total: number;
     items: LintPersonaIssue[];
 }
-/** 时间轴问题：只报告，不自动修 */
+/** Timeline issues: report only, never auto-fix */
 export interface LintTimelineEntry {
-    /** 日记（笔记本相对路径） */
+    /** Journal note (notebook-relative path) */
     path: string;
-    /** 这一篇的问题（每篇最多 50 条） */
+    /** Issues for this note (up to 50 per note) */
     issues: TimelineIssue[];
 }
 export interface LintTimelineBucket {
-    /** 窗口内实际读到并检查的日记篇数 */
+    /** Journal notes actually read and checked in window */
     scanned: number;
-    /** 没检查到的篇数（过大 / 读不出来 / 日期取不到）：不静默，输出里点名 */
+    /** Notes not checked (too large / unreadable / no date): never silent, named in output */
     skipped: number;
-    /** 有问题的日记篇数 */
+    /** Journal notes with issues */
     notes: number;
-    /** 问题总数：全量累计；items 的截断（前 50 篇、每篇前 50 条）不影响这里 */
+    /** Total issue count: accumulated fully; item truncation (first 50 notes, first 50 per note) does not affect it */
     total: number;
-    /** 全量分类计数：四项相加恒等于 total（items 被截断时也不会对不上） */
+    /** Full counts by kind: sum always equals total (never mismatches when items truncated) */
     counts: Record<TimelineIssueKind, number>;
     items: LintTimelineEntry[];
 }
-/** 时间轴只扫最近多少天：一年日记会报几百条旧问题，把今天的问题挤出 50 条上限 */
+/** Timeline scans only recent days: a year of journals reports hundreds of old issues and pushes today's out of the 50-item cap */
 export declare const TIMELINE_WINDOW_DAYS = 90;
-/** 空模板小节：模板的内容槽空着，而正文写在了别的二级小节里（只报告，不改写） */
+/** Empty template slots: template content slot is empty while body wrote into another level-2 section (report only, no edits) */
 export interface LintEmptySectionIssue {
-    /** 空着的模板小节标题（Content / Key claims / Quotes） */
+    /** Empty template section heading (Content / Key claims / Quotes) */
     heading: string;
-    /** 原文行号（1 起） */
+    /** Source line number (1-based) */
     line: number;
 }
 export interface LintEmptySectionEntry {
-    /** 笔记（笔记本相对路径） */
+    /** Note (notebook-relative path) */
     path: string;
     title: string;
     empty: LintEmptySectionIssue[];
 }
 export interface LintEmptySectionBucket {
-    /** 实际读到并检查的非日记篇数 */
+    /** Non-journal notes actually read and checked */
     scanned: number;
-    /** 没读到的篇数（文件过大 / 读不出来）：不静默，文案里点名 */
+    /** Notes not read (too large / unreadable): never silent, named in text */
     skipped: number;
-    /** 有空内容槽的篇数 */
+    /** Notes with empty content slots */
     notes: number;
-    /** 空内容槽总数（全量累计；items 的截断不影响这里） */
+    /** Total empty content slots (full; item truncation does not affect it) */
     total: number;
-    /** items 是否被截断（前 MAX_ITEMS 篇） */
+    /** Whether items were truncated (first MAX_ITEMS notes) */
     truncated: boolean;
     items: LintEmptySectionEntry[];
 }
 /**
- * 正文重复标签：整段只有 `#tag`，而 frontmatter 的 `tags` 已经覆盖了它们。
+ * Duplicate body tags: a whole paragraph is only `#tag` while frontmatter `tags` already covers them.
  *
- * 两份真相的代价：只改 frontmatter 不会让旧标签失效（zk 取并集），正文却还显示着它；
- * agent 读一篇会看到两处标签，容易只改一处。`zk-kit tidy --fix` 收掉，这里只报告。
+ * Cost of two sources of truth: editing frontmatter alone does not invalidate old tags (zk takes union) while body
+ * still shows them; an agent reading a note sees tags twice and may edit only one. `zk-kit tidy --fix` removes them;
+ * this reports only.
  */
 export interface LintBodyTagEntry {
     path: string;
     title: string;
-    /** 可整段删的纯标签段数 */
+    /** Number of removable tag-only paragraphs */
     paragraphs: number;
-    /** 这些段里的标签（去重、保序） */
+    /** Tags in those paragraphs (deduplicated, order preserved) */
     tags: string[];
 }
 export interface LintBodyTagDrift {
     path: string;
     title: string;
-    /** 正文写了、frontmatter 没有的标签：删了会丢、并集会复活旧词，只能人裁 */
+    /** Tags in body but not frontmatter: deleting loses them, union revives old words; humans decide */
     tags: string[];
 }
 export interface LintBodyTagBucket {
-    /** 实际读到并检查的非日记篇数 */
+    /** Non-journal notes actually read and checked */
     scanned: number;
-    /** 没读到的篇数（文件过大 / 读不出来）：不静默，文案里点名 */
+    /** Notes not read (too large / unreadable): never silent, named in text */
     skipped: number;
-    /** 可自动收的篇数（正文标签 ⊆ frontmatter tags） */
+    /** Notes auto-cleanable (body tags ⊆ frontmatter tags) */
     notes: number;
-    /** 可自动收的标签段总数 */
+    /** Total auto-cleanable tag paragraphs */
     paragraphs: number;
-    /** 人裁的篇数（正文标签不在 frontmatter） */
+    /** Notes needing human decision (body tags missing from frontmatter) */
     driftNotes: number;
-    /** items 是否被截断（前 MAX_ITEMS 篇） */
+    /** Whether items were truncated (first MAX_ITEMS notes) */
     truncated: boolean;
     items: LintBodyTagEntry[];
     drift: LintBodyTagDrift[];
 }
-/** 超过这个大小不读（同 TIMELINE_MAX_BYTES：巡检不该把一个大文件拉进内存） */
+/** Do not read files larger than this (same as TIMELINE_MAX_BYTES: lint should not pull huge files into memory) */
 export declare const EMPTY_SECTION_MAX_BYTES: number;
-/** 超过这个大小的日记不读（doctor / lint 不该把 2 GiB 的日志拉进内存）：跳过并计入 skipped */
+/** Do not read journal files larger than this (doctor / lint should not pull 2 GiB logs into memory): skip and count as skipped */
 export declare const TIMELINE_MAX_BYTES: number;
 /**
- * `INDEX.md` 的规模行漂移：只核对人手写的那一行，**不生成索引**。
+ * `INDEX.md` size-line drift: only checks the hand-written line, **never generates an index**.
  *
- * 为什么必要：根目录的 `INDEX.md` 自称「150 篇 / 最后更新 11-12」，实际 231 篇 —— 谁都没报，
- * 因为 `indexHint` 只在「没有这个文件」时才响。手工维护的索引不会因为存在就正确。
- * 只比对两个数（非日记篇数、最后更新日期），改不改那行仍归人。
+ * Why needed: root `INDEX.md` claimed "150 notes / updated 11-12" while the real count was 231 — nobody reported it,
+ * because `indexHint` only fires when the file is absent. A hand-maintained index is not correct just because it exists.
+ * Compares only two numbers (non-journal note count, last update date); whether to edit the line is up to humans.
  */
 export interface LintIndexBucket {
     present: boolean;
-    /** 规模行里自称的非日记篇数；没有规模行 / 写法不认识 = 不给这个键（不写 null：宿主按无损 JSON 校验） */
+    /** Claimed non-journal note count in size line; no size line / unknown format = omit key (never null: host validates lossless JSON) */
     claimedNotes?: number;
-    /** 「最后更新」的日期（YYYY-MM-DD）；没有就不给这个键 */
+    /** "Last updated" date (YYYY-MM-DD); omit key when absent */
     claimedDate?: string;
-    /** 实际非日记篇数（与 `indexHint` 同口径） */
+    /** Actual non-journal note count (same rule as `indexHint`) */
     actualNotes: number;
-    /** claimedDate 距今天数；没有日期就不给这个键 */
+    /** Days since claimedDate; omit key when no date */
     ageDays?: number;
-    /** 判据：篇数偏差 > max(5, 10%) 或 ageDays > 14（有日期才判） */
+    /** Criterion: note count deviation > max(5, 10%) or ageDays > 14 (age checked only when dated) */
     drifted: boolean;
 }
 export interface LintOptions {
-    /** 多少天没修改算陈旧（默认 90） */
+    /** Days without modification before stale (default 90) */
     staleDays?: number;
-    /** 只报 Links 小节的单向链接；正文引用只计数（默认 false = 全报） */
+    /** Report only Links-section one-way links; body references counted only (default false = report all) */
     linksOnly?: boolean;
-    /** 单向链接清单上限（默认 MAX_ITEMS=50，1–500）；total 始终是全量 */
+    /** Max one-way list items (default MAX_ITEMS=50, 1–500); total is always full */
     oneWayMax?: number;
-    /** 连出处链（concept ↔ source）一起列（默认 false：只计数） */
+    /** Include provenance links (concept ↔ source) in list (default false: count only) */
     includeProvenance?: boolean;
     /**
-     * 覆盖配置里的 `graphBudgetNotes`（默认 2000）。超过就改成按篇反查。
-     * 只给测试用：把它压到 0 就能在小库上跑大库的那条路径。
+     * Override `graphBudgetNotes` (default 2000). Above it, switch to per-note reverse queries.
+     * Tests only: set 0 to exercise the large-library path on a small vault.
      */
     graphBudget?: number;
-    /** 测试用；默认 now */
+    /** For tests; defaults to now */
     now?: Date;
 }
 export interface LintResult {
     notebook: string;
-    /** 参与巡检的笔记数（已排除 raw / archive / meta 文件） */
+    /** Notes included in lint (raw / archive / meta excluded) */
     notes: number;
-    /** 稳定 ID：缺 `id` 的非日记笔记数，只读计数，不回填 */
+    /** Stable ID: non-journal notes missing `id`; read-only count, never backfilled */
     missingId: number;
     /**
-     * true = 笔记扫描触到上限，结果不完整：只会漏报，不会误报（别当成「只有这些问题」）。
-     * 边截断是另一回事，见 `oneWayLinks.edgesTruncated`。
+     * true = note scan limit hit, results incomplete: can only miss, never false-positive (do not read as "only these problems").
+     * Edge truncation is separate; see `oneWayLinks.edgesTruncated`.
      */
     truncated: boolean;
-    /** 三态写法：complete / partial（扫描触顶）/ unknown（扫描结果无法解析） */
+    /** Tri-state: complete / partial (scan limit hit) / unknown (scan output unparseable) */
     completeness: Completeness;
-    /** 本次扫描上限（MAX_SCAN）；页面用它解释「为什么只统计了这么多」 */
+    /** Scan limit for this run (MAX_SCAN); the page uses it to explain "why only this many counted" */
     scanLimit: number;
     staleDays: number;
-    /** zk 解析不了 frontmatter 的笔记：它们不在索引里，下面各桶都统计不到 */
+    /** Notes whose frontmatter zk cannot parse: absent from index and from every bucket below */
     parseErrors: LintParseBucket;
     orphans: LintBucket;
     brokenLinks: LintBucket;
     stale: LintStaleBucket;
     tagless: LintBucket;
-    /** S 链 X、X 不回链，且 S 不是日记（日记天然是出边，不算没接上）；items 是 X，from 是 S */
+    /** S links X, X does not link back, and S is not a journal (journals naturally have outgoing links); items are X, from is S */
     oneWayLinks: LintOneWayBucket;
     duplicateTitles: LintDuplicateBucket;
-    /** 标题只差一两个字（疑似同一结论写了两遍）：只报告，合并由人裁决 */
+    /** Titles differing by a char or two (likely same conclusion twice): report only; humans decide merging */
     similarTitles: LintSimilarBucket;
-    /** 记忆层体检：MEMORY.md / USER.md 里的 `[[来源]]` 是否还指向活笔记 */
+    /** Memory checks: whether `[[sources]]` in MEMORY.md / USER.md still point to live notes */
     memoryLinks: LintMemoryBucket;
-    /** frontmatter 缺 type / status / authority 的笔记（只报告，不替人补） */
+    /** Notes missing frontmatter type / status / authority (report only, never fill in) */
     incomplete: LintIncompleteBucket;
-    /** 标签卫生：大小写变体与单例（总数 ≥ 30 才报） */
+    /** Tag hygiene: case variants and singletons (reported only when total ≥ 30) */
     tags: LintTagBucket;
-    /** 根目录 AGENTS.md 是不是当前版本的模板（只报告，不覆盖） */
+    /** Whether root AGENTS.md is current template version (report only, never overwrite) */
     template: LintTemplateBucket;
-    /** 人格层体检：PERSONA.md 缺失 / 旧版 / 未填占位符（只报告） */
+    /** Persona checks: PERSONA.md missing / old / unfilled placeholders (report only) */
     persona: LintPersonaBucket;
-    /** 日记时间轴：最近 90 天的空块 / 倒序 / 格式 / 位置问题（只报告，页面警告不受此窗口限制） */
+    /** Journal timeline: empty blocks / order / format / placement issues in last 90 days (report only; page warnings not windowed) */
     timeline: LintTimelineBucket;
     /**
-     * 空模板小节：`## Content` / `## Key claims` / `## Quotes` 空着，正文写在了别的 `##` 小节里。
-     * 日记不查（`## Observations` / `## Loose ends` 空着是 layered 版式）。只报告，不改写。
+     * Empty template sections: `## Content` / `## Key claims` / `## Quotes` empty while body wrote in another `##` section.
+     * Journals excluded (`## Observations` / `## Loose ends` empty is layered layout). Report only, no edits.
      */
     emptySections: LintEmptySectionBucket;
     /**
-     * 正文重复标签：整段只有 `#tag`、frontmatter 已覆盖。只报告；`zk-kit tidy --fix` 收掉。
-     * 没有 `tags` 格的 flat 笔记不进来：正文标签在那边是唯一的索引来源。
+     * Duplicate body tags: whole paragraph is `#tag` already covered by frontmatter. Report only; `zk-kit tidy --fix` removes.
+     * Flat notes without a `tags` field excluded: body tags are their only index source.
      */
     bodyTags: LintBodyTagBucket;
     /**
-     * 非日记笔记已到 150 篇、根目录却没有 INDEX.md：只是提示，不生成静态索引。
-     * 实时分布看 zk_stats（byDir / byTag），静态索引会过期、还要决定谁负责更新。
-     * 日记不计入：它按天自动增长，一年就能把任何库顶到 150 篇，可知识量并没有涨。
+     * Non-journal notes reached 150 while root has no INDEX.md: hint only, do not generate a static index.
+     * Live distribution lives in zk_stats (byDir / byTag); static indexes go stale and need an owner to update them.
+     * Journals excluded: they grow daily and would push any vault past 150 in a year without adding knowledge.
      */
     indexHint: boolean;
-    /** `INDEX.md` 的规模行漂移核对（只核对，不生成、不改写） */
+    /** `INDEX.md` size-line drift check (check only, no generation or edits) */
     index: LintIndexBucket;
     /**
-     * 「索引可能落后」的提示（R6）：工具写入会在下一次检索前自动补索引，
-     * 这里只报「补不上 / 外部编辑」两种残留情况；空串 = 没有提示。只读，不自动重建。
+     * "Index may be stale" hint (R6): tool writes refresh index before next search;
+     * this reports only the two residual cases "could not refresh / external edit"; empty string = no hint. Read-only, no auto-rebuild.
      */
     indexLag: string;
 }
-/** 标题归一化与链接解析在 `lib/wikilink.ts`（dream 也用同一套）；这里保留导出，免得调用方跟着搬 */
+/** Title normalization and link resolution live in `lib/wikilink.ts` (dream uses same); re-exported so callers do not move */
 export { normalizeTitle };
-/** 同一标题出现在多篇里（slug 命名下不同目录可以同名，检索时容易挑错） */
+/** Same title appears in multiple notes (slug naming allows same title in different dirs; easy to pick wrong in search) */
 export declare function duplicateTitles(notes: NoteRecord[], max?: number): LintDuplicateBucket;
 /**
- * 疑似重复标题：精确查重只能挡住手滑 —— 中文改两个字就绕过去了。
+ * Similar titles: exact duplicate checks only catch typos — changing two characters in Chinese bypasses them.
  *
- * 纯机械：NFKC + 去标点后按字符二元组算 Jaccard ≥ 0.6，或短串（≥ 6 字）被长串包含。
- * 只在**同目录**内比较（不同目录的同名本来允许）；全等标题留给 duplicateTitles，这里不重复报。
- * 只报告：`zk_new` 不用它拦人，误报会挡住正常写作。
+ * Purely mechanical: after NFKC + punctuation stripping, character-bigram Jaccard ≥ 0.6, or short string (≥ 6 chars)
+ * contained in a longer one. Only compared **within the same directory** (same titles in different dirs are allowed);
+ * exact matches go to duplicateTitles and are not repeated. Report only: `zk_new` does not block on it;
+ * false positives would obstruct normal writing.
  *
- * 日记不进来（由调用方按 `isDaily` 过滤）：标题就是日期，`2026-10-01` 与 `2026-10-02`
- * 的二元组 Jaccard 是 0.86 —— 一年日记会吐出上千组「疑似重复」，真问题全被淹掉。
- * 纯数字标题（日期 / 编号）同样跳过：那是「按天 / 按号」的记录，不是同一个结论写了两遍。
+ * Journals excluded (caller filters by `isDaily`): their titles are dates, and `2026-10-01` vs `2026-10-02`
+ * has bigram Jaccard 0.86 — a year of journals yields thousands of "similar" groups, drowning real problems.
+ * Pure numeric titles (dates / numbers) skipped too: they record "by day / by number", not the same conclusion twice.
  */
 export declare function similarTitles(notes: NoteRecord[], scanTruncated: boolean, max?: number): LintSimilarBucket;
 export interface MemoryIssueOptions {
-    /** 失效链接最多回几条（默认 MAX_ITEMS） */
+    /** Max broken links returned (default MAX_ITEMS) */
     max?: number;
-    /** 多少天没复核算陈旧（默认 90；与笔记陈旧同一套阈值） */
+    /** Days without review before stale (default 90; same threshold as note staleness) */
     staleDays?: number;
-    /** 测试用；默认 now */
+    /** For tests; defaults to now */
     now?: Date;
-    /** 笔记扫描的完整度：不完整时未解析的目标不报「断链」 */
+    /** Note scan completeness: when incomplete, unresolved targets are not reported as broken */
     completeness?: Completeness;
 }
 /**
- * 记忆层体检：MEMORY.md / USER.md 里的 `[[来源]]` 是否还指向活笔记。
+ * Memory layer check: whether `[[sources]]` in MEMORY.md / USER.md still point to live notes.
  *
- * 为什么必须有这一项：supersede 只重写 `zk graph` 里的入链，而 meta 文件被 `excludedNames`
- * 排除在图外 —— MEMORY.md 里的链接不会跟着搬，broken-links 也看不见它。记忆说 X、库里 X 已废弃，
- * 这是记忆层与事实层脱节最典型的一种。
+ * Why required: supersede rewrites only inbound links in `zk graph`, while meta files are excluded from the graph
+ * by `excludedNames` — links in MEMORY.md do not move and broken-links cannot see them. Memory says X while X is retired
+ * in the library: the most typical drift between memory and facts.
  *
- * 纯机械解析：路径优先（原路径 → 加 .md → archive/ 下同名），退而按标题/文件名匹配**活笔记**；
- * 归档标题不反查 —— 归档默认不进检索，这里再造一套索引就成了第二真相。「语义重复」也不查。
+ * Purely mechanical: path first (raw path → +.md → same name under archive/), then match **live notes** by title / filename;
+ * archive titles are not reverse-looked-up — archives are excluded from search by default, another index would be a second truth.
+ * "Semantic duplicates" are not checked either.
  */
 export declare function memoryLinkIssues(cfg: Config, notes: NoteRecord[], opts?: MemoryIssueOptions): LintMemoryBucket;
 /**
- * 一行「记忆链接」摘要：`zk-kit lint` 与 `zk_lint` 共用，免得两处各写一遍文案、
- * 下次改措辞只改到一半。返回 null = 这个库还没启用记忆层（files = 0），不占一行。
+ * One-line "memory links" summary: shared by `zk-kit lint` and `zk_lint` so wording never diverges.
+ * Returns null when the vault has not enabled the memory layer (files = 0), taking no line.
  */
 export declare function formatMemoryLinks(bucket: LintMemoryBucket): string | null;
-/** 时间轴一行文案：zk_lint / zk-kit lint 共用；没有问题时返回空串，不占行 */
+/** One-line timeline text: shared by zk_lint / zk-kit lint; empty string when no issues, taking no line */
 export declare function formatTimeline(bucket: LintTimelineBucket): string;
 /**
- * 单向链接一行文案：`zk_lint` 与 `zk-kit lint` 共用（两边各写一遍就会改到一半）。
- * 清单被 `oneWayMax` 截断时点名「加参数看全」——否则就是 11-15 那次「手抄到库外文件」。
+ * One-line one-way links text: shared by `zk_lint` and `zk-kit lint` (duplicating would half-update).
+ * When list is cut by `oneWayMax`, say "add the flag to see all" — otherwise it becomes the 11-15 hand-copy-outside-vault incident.
  */
 export declare function formatOneWay(bucket: LintOneWayBucket, maxShown?: number): string;
 /**
- * 三个后加的桶（缺字段 / 标签卫生 / 模板版本）的文案，同样只写一份：
- * `zk-kit lint` 与 `zk_lint` 各写一遍就会改到一半。返回空数组 = 这一库三项都没问题，不占行。
+ * Text for the later buckets (missing fields / tag hygiene / template version), also written once:
+ * duplicating in `zk-kit lint` and `zk_lint` gets half-updated. Empty array = all fine, taking no lines.
  */
 export declare function formatLintExtras(r: Pick<LintResult, 'incomplete' | 'tags' | 'template' | 'persona' | 'similarTitles' | 'timeline' | 'indexHint' | 'missingId'> & {
     emptySections?: LintEmptySectionBucket;
@@ -508,16 +511,17 @@ export declare function formatLintExtras(r: Pick<LintResult, 'incomplete' | 'tag
     index?: LintIndexBucket;
 }): string[];
 /**
- * 单向链接的目标：存在 S→X，但 X 没有回链 S（zk `--missing-backlink` 的原义）。
- * 不用 zk 的过滤器，因为它没法排除「来源是日记」的边 —— 日记按天写、天然是一串出边，
- * 要求每篇被提过的笔记回链日记只会让这个桶常年清零不了，跟「笔记没接上」是两回事。
- * 返回 X 和它的来源 S；指向索引外笔记的边直接丢掉（不做 cwd 兜底解析）。
- * 同一对 S→X 写多次只算一条边；snippetStart 留给调用方判断写在正文还是 Links 小节。
+ * One-way link target: S→X exists but X does not link back to S (original meaning of zk `--missing-backlink`).
+ * Not using zk's filter because it cannot exclude "source is a journal" edges — journals are written daily with a
+ * stream of outgoing links; requiring every mentioned note to link back to the journal would keep this bucket non-empty forever,
+ * which is a different issue from "note not connected".
+ * Returns X and its sources S; edges to notes outside the index are dropped (no cwd fallback resolution).
+ * Multiple S→X writes count as one edge; snippetStart is preserved for callers to decide body vs Links section.
  */
 export interface OneWayLink {
-    /** 目标笔记（笔记本相对路径） */
+    /** Target note (notebook-relative path) */
     target: string;
-    /** 没回链的来源；每个来源一条，snippetStarts 是它在源文件里的字节偏移 */
+    /** Sources without backlinks; one per source, snippetStarts are byte offsets in the source file */
     from: Array<{
         path: string;
         snippetStarts: number[];
@@ -525,74 +529,75 @@ export interface OneWayLink {
 }
 export declare function oneWayLinks(edges: GraphEdge[], notes: NoteRecord[], skipSource: (path: string) => boolean): OneWayLink[];
 /**
- * frontmatter 缺字段：`toRecord` 把缺失的 status / type / authority 一律落成空串，
- * 于是「没写 authority」=「authority 正常」—— dream 的 informal 门对它们静默失效。
- * 索引里区分不出「没写」与「空值」，只能逐篇读 frontmatter；代价是 O(n) 次读盘，
- * 护栏是只读 live 且非日记，扫描触到上限时置 truncated。
+ * Missing frontmatter fields: `toRecord` turns missing status / type / authority into empty strings,
+ * so "authority not written" = "authority normal" — silently disabling dream's informal gate.
+ * The index cannot distinguish "absent" from "empty", so frontmatter is read per note; cost is O(n) disk reads,
+ * guarded by live non-journal only and truncated when scan limit hit.
  *
- * 只在 layered 下检查：flat 的笔记本来就不写这三个字段（没有 group / 模板），
- * 对它报这一桶等于把整个库标红，那就不是「可发现的状态」而是噪音。
+ * Checked only in layered: flat notes never write these fields (no group / templates);
+ * reporting this bucket there would turn the whole vault red — noise, not a discoverable state.
  */
 export declare function incompleteFrontmatter(cfg: Config, notes: NoteRecord[], skip: (rel: string) => boolean, scanTruncated: boolean, max?: number): LintIncompleteBucket;
 /**
- * 标签卫生：标签是中文召回的补丁，补丁自己的卫生没人看。
- * 大小写变体纯机械可判（`#Agent` / `#agent`），单例标签是「写了一次就再没出现」的那批。
- * 只报告，不合并 —— 在别的库里它们可能就是两个概念，裁决留给人。
+ * Tag hygiene: tags patch CJK recall gaps; nobody watches the patch's own hygiene.
+ * Case variants are purely mechanical (`#Agent` / `#agent`); singletons are tags written once and never again.
+ * Report only, never merge — in another vault they may be two distinct concepts; humans decide.
  */
 export declare function tagHygiene(notes: NoteRecord[], max?: number): LintTagBucket;
 /**
- * 人格体检：缺文件 = 未启用（不算错，但要让 zk_lint 可见）；
- * 旧版 = 标记比当前模板旧；比插件新 = 插件才是旧的那个，别改文件去配；
- * 标记与内容不符 = 标记已是当前版本，正文还留着旧版内容（只改了首行数字）；
- * 占位符 = 模板里的 {{...}} 还没填（“未填”是机械可发现的“未启用一半”状态）。
- * 全部只报告，不覆盖 —— 人格允许人改。
+ * Persona checks: missing file = not enabled (not an error, but visible to zk_lint);
+ * old = marker older than current template; newer than plugin = plugin is the old one, do not edit file to match;
+ * marker/body mismatch = marker claims current version while body keeps old content (only first-line number changed);
+ * placeholder = template {{...}} still unfilled ("unfilled" is a mechanically detectable "half-enabled" state).
+ * Report only, never overwrite — humans may edit persona.
  */
 export declare function personaStatus(cfg: Config): LintPersonaBucket;
 /**
- * `INDEX.md` 规模行核对（纯解析，不跑 zk）：`规模：N 篇非日记` 与 `最后更新 YYYY-MM-DD`。
- * 判据写死在这儿：偏差 > max(5, 10% 实际) 或日期 > 14 天 —— 与 `staleDays` 无关，
- * 那是「笔记多久没改」，这是「索引多久没跟」。
+ * `INDEX.md` size-line check (pure parsing, no zk): `Scale: N non-journal notes` and `Last updated YYYY-MM-DD`.
+ * Criteria fixed here: deviation > max(5, 10% actual) or date > 14 days — independent of `staleDays`,
+ * which is "how long since a note changed"; this is "how long since the index followed".
  */
 export declare function indexStatus(cfg: Config, nonDaily: NoteRecord[], now?: Date): LintIndexBucket;
 /**
- * 模板版本：模板是行为约定，不是静态文档 —— 它每轮注入，写错一句就是每轮都在执行错规则。
- * 但模板允许用户改，不能自动覆盖；版本标记把「过期」变成可发现状态，只报告。
+ * Template version: the template is a behavioral contract, not static docs — injected every turn, one wrong sentence
+ * executes wrong rules every turn. But users may edit templates, so never auto-overwrite; version markers make "outdated"
+ * discoverable, report only.
  *
- * 标记等于当前版本时再查正文哨兵：只把首行数字改成 vN、正文还是旧版，
- * 会让 lint 误以为已经合并完 —— 这种情况仍报，并给出当前模板全文。
+ * When marker equals current version, check body sentinels: changing only the first-line number to vN while body stays old
+ * would make lint think merge is done — still reported, with current template text.
  */
 export declare function templateStatus(cfg: Config): LintTemplateBucket;
 /**
- * WORKFLOW.md 的版本核对：与 AGENTS 分开（独立标记、独立哨兵）。
+ * WORKFLOW.md version check: separate from AGENTS (independent marker and sentinels).
  *
- * 为什么必须分开查：v12 及更早的 WORKFLOW.md 首行与 AGENTS 共用 `zdiary-template: vN`，
- * 而 lint 只读 AGENTS.md —— 真库里出现过「AGENTS 已升 v12、WORKFLOW 还写着 v11」而完全无人报。
- * 缺文件不报：flat 库初始化就不写这一页。
+ * Why separate check: WORKFLOW.md at v12 and earlier shared `zdiary-template: vN` with AGENTS,
+ * while lint only read AGENTS.md — real vaults had "AGENTS bumped to v12, WORKFLOW still v11" with nobody reporting.
+ * Missing file not reported: flat vault init does not write this page.
  */
 export declare function workflowStatus(cfg: Config): LintWorkflowBucket;
 /**
- * 空模板小节：`## Content` / `## Key claims` / `## Quotes` 空着，而正文写在了别的 `##` 小节里。
+ * Empty template sections: `## Content` / `## Key claims` / `## Quotes` empty while body wrote in another `##` section.
  *
- * 判定在 `lib/sections.ts`（`zk_new` 建完收尾共用同一份），这里只负责读盘与计数。
- * 日记不查：layered 的 `## Observations` / `## Loose ends` 空着是版式。
- * 超过 `EMPTY_SECTION_MAX_BYTES` 或读不出来的文件不计入 `scanned` 而计入 `skipped` ——
- * 不把「没读」当成「没有」。
+ * Decision logic in `lib/sections.ts` (shared with `zk_new` cleanup); this only reads disk and counts.
+ * Journals excluded: layered `## Observations` / `## Loose ends` empty is layout.
+ * Files over `EMPTY_SECTION_MAX_BYTES` or unreadable count as `skipped`, not `scanned` —
+ * never treat "not read" as "no issues".
  */
 export declare function emptySectionStatus(cfg: Config, notes: NoteRecord[], isDaily: (abs: string) => boolean, max?: number): LintEmptySectionBucket;
 /**
- * 正文重复标签：读正文，找出 frontmatter 已覆盖的纯标签段。
+ * Duplicate body tags: read bodies and find tag-only paragraphs already covered by frontmatter.
  *
- * 与 `zk-kit tidy` 共用 `body-tags.ts` 的判据（否则体检与修复会各说各话）。
- * 日记不查：日记模板没有 `tags` 格，正文 hashtag 是自由写法；没有 `tags` 格的 flat 笔记也不查，
- * 那里的正文标签是 zk 唯一的索引来源，删了就是丢标签。
+ * Shares `body-tags.ts` rules with `zk-kit tidy` (otherwise lint and repair disagree).
+ * Journals excluded: journal templates have no `tags` field and body hashtags are free-form; flat notes without a `tags`
+ * field excluded too: body tags are zk's only index source there and deleting them loses tags.
  */
 export declare function bodyTagStatus(cfg: Config, notes: NoteRecord[], isDaily: (abs: string) => boolean, max?: number): LintBodyTagBucket;
 /**
- * 最近 `TIMELINE_WINDOW_DAYS` 天的日记时间轴。
+ * Journal timeline for the last `TIMELINE_WINDOW_DAYS` days.
  *
- * 自己走 dailyDir 而不是复用 `allNotes`：doctor 也会调它，而 doctor 在没有 zk 时
- * 也要能给出这一行。按文件名 `YYYY-MM-DD` 判日期；不是这个形状（自定义模板）
- * 才退回文件创建时间 —— 与 dream 的 noteDate 口径一致。
+ * Walks dailyDir directly instead of reusing `allNotes`: doctor calls it too and must produce this line even without zk.
+ * Date comes from filename `YYYY-MM-DD`; only non-date shapes (custom templates) fall back to file birthtime —
+ * same rule as dream's noteDate.
  */
 export declare function timelineStatus(cfg: Config, now?: Date, max?: number): LintTimelineBucket;
 export declare function lintNotebook(cfg: Config, opts?: LintOptions, signal?: AbortSignal): Promise<LintResult>;

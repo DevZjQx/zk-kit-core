@@ -1,4 +1,4 @@
-/** 平台 → 官方 release 资源名（zk 的 GitHub Actions 文件名，别再猜）。 */
+/** Platform → official release asset name (the actual zk GitHub Actions filenames; do not guess). */
 export interface ZkAsset {
     asset: string;
     bin: string;

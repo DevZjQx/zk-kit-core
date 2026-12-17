@@ -1,16 +1,16 @@
-# CLI 与配置
+# CLI and config
 
-以下命令使用 `zk-kit`。如果它不在 PATH 中，将命令前缀换成 `node /path/to/zk-kit-core/dist/cli.js`。构建方法见 [README](../README.md)。
+All commands below use `zk-kit`. If it is not on PATH, replace the prefix with `node /path/to/zk-kit-core/dist/cli.js`. See [README](../README.md) for building.
 
-## zk 安装与查找
+## zk installation and lookup
 
-依次试用配置项 `zkPath`、环境变量 `ZK_BIN`、PATH 中的 `zk`、配置根目录下的托管二进制 `<DSH_HOME>/zdiary/bin/zk`（Windows 为 `zk.exe`）。首个能以 `--version` 返回版本号的候选项生效。`DSH_HOME` 未设置时取 `~/.dsh`。
+Candidates are tried in order: config `zkPath`, environment `ZK_BIN`, `zk` on PATH, then the managed binary under the config root `<DSH_HOME>/zdiary/bin/zk` (`zk.exe` on Windows). The first candidate whose `--version` returns a version wins. When `DSH_HOME` is unset it uses `~/.dsh`.
 
-本机没有 zk 时，运行 `zk-kit install`，也可以传版本号，例如 `zk-kit install 0.15.7`。默认版本取配置项 `zkVersion`（初始值 `0.15.7`）。安装器从 [zk 官方 release](https://github.com/zk-org/zk/releases) 下载平台对应的压缩包，用系统 `tar` 解包，再执行 `zk --version` 验证可运行。`ZK_DOWNLOAD_BASE` 可更换下载源，安装结果会显示实际 URL。这一步检查可执行性，压缩包没有上游校验和供核对。
+If `zk` is not installed locally, run `zk-kit install`, optionally with a version, e.g. `zk-kit install 0.15.7`. The default version comes from config `zkVersion` (initial value `0.15.7`). The installer downloads the platform archive from the [official zk release](https://github.com/zk-org/zk/releases), unpacks it with system `tar`, then runs `zk --version` to verify it executes. `ZK_DOWNLOAD_BASE` changes the download source; the install result shows the actual URL. This checks executability only; upstream provides no checksums.
 
-## 笔记本与配置
+## Notebooks and config
 
-配置文件是 `<DSH_HOME>/zdiary/zdiary.config.json`。独立使用时可把 `DSH_HOME` 指向自己的目录以隔离配置。笔记本路径为空时取 `<工作区>/zdiary`，相对路径也按工作区解析。工作区先取 `$DSH_WORKSPACE`，其次取当前目录。固定位置可填写绝对路径。
+The config file is `<DSH_HOME>/zdiary/zdiary.config.json`. For standalone use, point `DSH_HOME` at your own directory to isolate config. An empty notebook path means `<workspace>/zdiary`; relative paths also resolve against the workspace. Workspace comes from `$DSH_WORKSPACE`, else the current directory. Absolute paths are allowed.
 
 ```bash
 zk-kit notebooks
@@ -20,36 +20,37 @@ zk-kit config set structure=layered
 zk-kit init
 ```
 
-`notebooks` 保存名称到 `{path, structure}` 的映射，`active` 选择 CLI 使用的笔记本。名称可用字母、数字、下划线、连字符，共 1–32 个字符。`add` 新增或更新条目，结构沿用当前笔记本的结构，目录等到 `use` 或显式 `init` 才建。`use` 先保存选择，再尝试自动初始化。初始化失败会告警，之后可用 `init` 重试。`notebooks remove work` 只移除配置，保留磁盘目录和笔记。至少保留一本，移除当前本时自动切到剩下的第一本并尝试初始化。
+`notebooks` maps names to `{path, structure}`; `active` selects the notebook used by the CLI. Names may contain letters, digits, underscores, and hyphens, 1–32 chars. `add` creates or updates an entry; structure inherits the current notebook's structure; directories are only created on `use` or explicit `init`. `use` saves the selection then tries to auto-initialize. Failure warns and can be retried with `init`. `notebooks remove work` removes config only, keeping disk directories and notes. At least one remains; removing the active one switches to the first remaining and tries to initialize it.
 
-`zk-kit config get` 查看完整配置，后接键名查看单项。`config set 键=值` 只写配置并回显归一化后的值。`notebook` 和顶层 `structure` 是从当前条目计算出的值。用 `config set structure=…` 更新当前条目的结构，路径和笔记本映射通过 `notebooks` 子命令管理。目录名、日记 group、默认标签和预算等配置由各笔记本共享。
+`zk-kit config get` shows full config; passing a key shows one item. `config set key=value` writes config only and echoes normalized values. `notebook` and top-level `structure` are derived from the current entry. Use `config set structure=...` to update the current notebook's structure; paths and notebook mapping are managed via `notebooks` subcommands. Directory names, journal group, default tags, and budgets are shared across notebooks.
 
-| 配置 | 初始值 |
+| Config | Initial value |
 |---|---|
 | `notesDir` / `dailyDir` / `archiveDir` / `dailyGroup` | `notes` / `journal` / `archive` / `daily` |
-| `defaultTags` / `maxReadChars` | `[]` / 20000 字符 |
-| `memoryBudgetWords` / `personaBudgetWords` | 500 / 240 词 |
-| `graphBudgetNotes` | 2000 篇，可设 0–10000，0 表示禁用全图统计 |
+| `defaultTags` / `maxReadChars` | `[]` / 20000 chars |
+| `memoryBudgetWords` / `personaBudgetWords` | 500 / 240 words |
+| `graphBudgetNotes` | 2000 notes; 0–10000 allowed, 0 disables full-graph stats |
 
-结构、模板、group 修复和索引维护见 [笔记本指南](notebook.md)。
+See the [notebook guide](notebook.md) for structure, templates, group repair, and index maintenance.
 
-## 每日操作
+## Daily operations
 
-在已初始化的笔记本运行：
+In an initialized notebook run:
 
 ```bash
-zk-kit new --title '示例笔记' --body '正文' --tags demo --type concept
-zk-kit search '示例' --tags demo --limit 5
-zk-kit recall '示例' --budget 200
-zk-kit daily --entry '记一条日记'
-zk-kit walk '示例笔记' --direction both --limit 10
+zk-kit new --title 'Example note' --body 'Body text' --tags demo --type concept
+zk-kit search 'Example' --tags demo --limit 5
+zk-kit recall 'Example' --budget 200
+zk-kit daily --entry 'Logged an entry'
+zk-kit walk 'Example note' --direction both --limit 10
 zk-kit query -- -t demo --limit 5
 zk-kit lint --stale-days 90
 zk-kit dream --days 7
 zk-kit tidy
 ```
 
-- `new` 可用 `--name` 指定短文件名，用 `--summary` 为支持 Summary 的模板填摘要。新建普通笔记写入稳定 `id`，已有笔记和日记保持原样；正文里自己写的 `## Summary` / `## Key claims` / `## Quotes` 会并进模板对应的槽。可用 `read --query 示例` 查读，或从检索结果复制实际路径，代入 `zk-kit read <路径>`、`zk-kit append <路径> --text '追一段' --heading 后续` 或 `zk-kit link <来源路径> <目标路径或标题>`。
-- `search` 在有查询词时默认按相关性排序，含中文时合并全文与子串结果。`recall` 默认用 500 词装配检索结果，`--fit degrade` 允许把装不下的详情降为索引行再试。`walk` 只走一跳，种子可以是路径、精确标题或稳定 `id`，`--limit` 按方向计。
-- `query -- …` 传参给 `zk list`，由本工具控制笔记本、格式与排除项。`lint` 和 `dream` 给出诊断与整理材料。`dream` 未给 `--days` 时按 `DREAMS.md` 的上次做梦日期定窗口，缺记录时取 7 天。`tidy` 默认预演，`tidy --fix` 仅删除整段只有 `#tag` 且标签已全部在 frontmatter 里的段落。
-- `doctor` 检查可执行文件、笔记本、模板、group、结构、记忆、人格与索引。`persona` 查看人格模板状态和用量。检索或写入可用 `--json` 获取结构化结果，例如 `search '示例' --json`。可用 `zk-kit --help` 查看命令概览。
+- `new` accepts `--name` for a short filename and `--summary` to fill the summary in templates that support Summary. New ordinary notes get a stable `id`; existing notes and journals stay as-is. A `## Summary` / `## Key claims` / `## Quotes` written in the body merges into the template's slot. Read with `read --query Example`, or copy a real path from search results into `zk-kit read <path>`, `zk-kit append <path> --text 'More text' --heading Follow-up`, or `zk-kit link <source path> <target path or title>`.
+- `search` sorts by relevance by default when a query is given; CJK queries merge full-text and substring results. `recall` assembles results for a 500-word budget by default; `--fit degrade` retries entries that do not fit as index lines.
+- `walk` goes one hop only; seeds may be a path, exact title, or stable `id`; `--limit` applies per direction.
+- `query -- ...` passes arguments to `zk list`, with notebook, format, and exclusions controlled by this tool. `lint` and `dream` produce diagnostics and consolidation material. Without `--days`, `dream` derives its window from the last dream date in `DREAMS.md`, defaulting to 7 days. `tidy` is a dry run by default; `tidy --fix` only deletes whole paragraphs containing only `#tag` whose tags are all already in frontmatter.
+- `doctor` checks executable, notebook, templates, groups, structure, memory, persona, and index. `persona` shows persona template status and usage. Search and writes accept `--json` for structured results, e.g. `search 'Example' --json`. Run `zk-kit --help` for a command overview.

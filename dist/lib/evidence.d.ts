@@ -1,25 +1,26 @@
-/** 单个来源最多几条原话 / 地址 / 下一跳链接 */
+/** Max quotes / URLs / next-hop links per source */
 export declare const MAX_EVIDENCE_QUOTES = 3;
 export declare const MAX_EVIDENCE_URLS = 3;
 export declare const MAX_EVIDENCE_LINKS = 3;
-/** 单条结论最多读几篇来源笔记（第一跳 + 出处里再走一跳） */
+/** Max source notes read per conclusion (first hop + one more hop from references) */
 export declare const MAX_EVIDENCE_SOURCES = 4;
-/** 单条结论最多追几条 `[[链接]]` */
+/** Max `[[links]]` followed per conclusion */
 export declare const MAX_EVIDENCE_TARGETS = 6;
-/** 一次做梦最多回几条结论（MEMORY.md 本身受预算约束，这里只兜底） */
+/** Max conclusions returned by one dream run (MEMORY.md is already budgeted; this is just a cap) */
 export declare const MAX_EVIDENCE_ENTRIES = 20;
 export interface NoteEvidence {
-    /** 出处小节里的原话行（去掉列表符号、压空白），最多 MAX_EVIDENCE_QUOTES 条 */
+    /** Quote lines from reference sections (list markers removed, whitespace collapsed), up to MAX_EVIDENCE_QUOTES */
     quotes: string[];
-    /** 出处小节里的 http(s) 地址，最多 MAX_EVIDENCE_URLS 条 */
+    /** http(s) URLs from reference sections, up to MAX_EVIDENCE_URLS */
     urls: string[];
-    /** 出处小节里的 `[[链接]]` 目标原文，最多 MAX_EVIDENCE_LINKS 条 —— 再走一跳就到原始材料 */
+    /** Raw `[[link]]` targets from reference sections, up to MAX_EVIDENCE_LINKS — one more hop reaches the source material */
     links: string[];
 }
 /**
- * 从一篇笔记里抽「出处 / 引文」小节的内容。
+ * Extract the contents of "References / Quotes" sections from a note.
  *
- * 只读正文（frontmatter 与围栏代码块都不算）；多个同名小节合并，遇到下一个标题就结束。
- * 不判断这段是不是真的原话、也不判断它对不对 —— 那是人和 agent 的事。
+ * Reads only the body (frontmatter and fenced code blocks excluded); multiple matching sections merge,
+ * ending at the next heading. Does not judge whether text is a real quote or whether it is correct —
+ * that is for humans and the agent.
  */
 export declare function noteEvidenceOf(content: string): NoteEvidence;

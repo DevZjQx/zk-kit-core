@@ -1,9 +1,9 @@
 import type { Config } from '../config/store.ts';
 export { AGENTS_TEMPLATE, AGENTS_TEMPLATE_FLAT, WORKFLOW_TEMPLATE, WORKFLOW_VERSION } from './agents-template.ts';
-/** ensureNotebook 的可选动作：flat 下是否顺手写 AGENTS.md（默认不写，守住「不多一个文件」） */
+/** Optional actions for ensureNotebook: whether to also write AGENTS.md in flat mode (no by default, to avoid extra files) */
 export interface EnsureOptions {
     withAgents?: boolean;
-    /** 是否顺手写角色人格模板（PERSONA.md；opt-in，缺了才写，已存在绝不覆盖） */
+    /** Whether to also write persona template (PERSONA.md; opt-in, only if missing, never overwrites) */
     withPersona?: boolean;
 }
 export interface EnsureResult {
@@ -11,172 +11,171 @@ export interface EnsureResult {
     initialized: boolean;
     configPatched: boolean;
     templateWritten: boolean;
-    /** 本次新建的目录（相对笔记本；flat 只有空数组或 notes/日记） */
+    /** Directories created this run (notebook-relative; flat only empty array or notes/journal) */
     dirsCreated: string[];
-    /** 本次写入的模板文件名 */
+    /** Template filenames written this run */
     templatesWritten: string[];
-    /** 本次追加的 group 名 */
+    /** Group names appended this run */
     groupsAdded: string[];
-    /** 配置与 `.zk/config.toml` 的 group 不一致（只报告，不自动重写；`zk-kit groups --fix` 显式修） */
+    /** Config and `.zk/config.toml` groups disagree (report only, never auto-rewrite; fix explicitly with `zk-kit groups --fix`) */
     groupWarnings: string[];
-    /** 本次写了根目录的 AGENTS.md（layered 自动写；flat 只有 withAgents 才写；已存在的不覆盖） */
+    /** Root AGENTS.md written this run (auto in layered; flat only with withAgents; existing untouched) */
     agentsWritten: boolean;
-    /** 本次写了根目录的 WORKFLOW.md（同上，只在缺失时写） */
+    /** Root WORKFLOW.md written this run (same: only when missing) */
     workflowWritten: boolean;
-    /** 本次写了根目录的 PERSONA.md（只在 withPersona 且缺失时写） */
+    /** Root PERSONA.md written this run (only with withPersona and missing) */
     personaWritten: boolean;
 }
 export declare const DAILY_TEMPLATE = "# {{format-date now \"%Y-%m-%d\"}}\n\n{{content}}\n";
-/** layered 的日记模板：多三节，`{{content}}` 必须在，否则 stdin 的正文被丢 */
+/** Layered journal template: three extra sections; `{{content}}` is required or stdin body is dropped */
 export declare const DAILY_TEMPLATE_LAYERED = "# {{format-date now \"%Y-%m-%d\"}}\n\n## Events\n\n{{content}}\n\n## Observations\n\n## Loose ends\n";
-/** 原始材料：保留 Key claims / Quotes，跟概念笔记分开模板 */
+/** Source material: keeps Key claims / Quotes, separate template from concept notes */
 export declare const SOURCE_TEMPLATE = "---\ntype: {{extra.type}}\ntitle: {{title}}\ndate: {{format-date now \"%Y-%m-%d\"}}\nstatus: active\nauthority: {{extra.authority}}\ntags: []\n---\n\n# {{title}}\n\n## Summary\n\n## Key claims\n\n## Quotes\n\n{{content}}\n\n## Links\n";
-/** concept / entity / pattern 共用（type 由 group extra 注入） */
+/** Shared by concept / entity / pattern (type injected by group extra) */
 export declare const ENTRY_TEMPLATE = "---\ntype: {{extra.type}}\ntitle: {{title}}\ndate: {{format-date now \"%Y-%m-%d\"}}\nstatus: active\nauthority: {{extra.authority}}\ntags: []\n---\n\n# {{title}}\n\n## Summary\n\n## Content\n\n{{content}}\n\n## Links\n";
 export interface GroupSpec {
     name: string;
     paths: string[];
     template: string;
-    /** TOML 单引号字面量：不写就没有 filename，zk 会退回随机 id */
+    /** TOML single-quoted literal: without it there is no filename and zk falls back to random id */
     filename?: string;
     extra?: Record<string, string>;
     comment: string;
 }
-/** layered 的四种笔记类型（顺序与目录 / group 一致） */
+/** The four layered note kinds (order matches directories / groups) */
 export declare const NOTE_KINDS: readonly ['source', 'concept', 'entity', 'pattern'];
 export type NoteKind = (typeof NOTE_KINDS)[number];
 /**
- * type 过滤 / 工具枚举的取值：笔记类型 + daily。
- * daily 不在 NOTE_KINDS 里 —— 日记模板没有 frontmatter `type`，查询时按 dailyDir 路径兜底
- * （见 zk.ts 的 keep），但下拉 / 工具参数都得能筛到它。只读视图与 zk_query / zk_recall 共用这一份。
+ * Values for type filter / tool enum: note kinds + daily.
+ * daily is not in NOTE_KINDS — journal templates have no frontmatter `type`; queries fall back to dailyDir path
+ * (see keep in zk.ts), but dropdowns / tool args must still filter it. Read-only view and zk_query / zk_recall share this.
  */
 export declare const NOTE_TYPE_VALUES: readonly (NoteKind | 'daily')[];
-/** type 对应的笔记目录（相对笔记本）；不认识的 type 返回 null */
+/** Note directory for a type (notebook-relative); unknown type returns null */
 export declare function noteKindDir(notesDir: string, kind: string): string | null;
 /**
- * 新建笔记的落点目录。flat 就是 notesDir；layered 必须落在某个 group 的 paths 里
- * （group 下的子目录也算，zk 按路径前缀归组）。
- * 不给 dir 就按 type 落位（source → notes/sources）；连 type 都没有、或者显式给的 dir
- * 不在任何 group 里，都直接报错 —— notes/ 根不属于任何 group，zk 会退回内置模板：
- * 没有 frontmatter、文件名是随机 {{id}}。
+ * Target directory for a new note. Flat is notesDir; layered must fall under some group's paths
+ * (subdirectories also count; zk groups by path prefix).
+ * Without dir, place by type (source → notes/sources); missing both or a dir outside every group errors —
+ * notes/ root belongs to no group, so zk falls back to the built-in template: no frontmatter, random {{id}} filename.
  */
 export declare function newNoteDir(cfg: Config, input?: {
     dir?: string;
     type?: string;
 }): string;
-/** 当前结构期望的 group（flat 一个，layered 五个）；顺序与目录一致 */
+/** Groups expected by the current structure (flat one, layered five); order matches directories */
 export declare function expectedGroups(cfg: Config): GroupSpec[];
-/** 当前结构需要的目录（相对笔记本；flat 只有笔记与日记两个） */
+/** Directories required by the current structure (notebook-relative; flat only notes and journal) */
 export declare function structureDirs(cfg: Config): string[];
-/** 一个期望 group 与 `.zk/config.toml` 现状的对照 */
+/** Comparison of an expected group with `.zk/config.toml` current state */
 export interface GroupStatus {
     name: string;
     expectedPaths: string[];
-    /** zk 归组用的路径（缺 paths 按同名目录）；null = 解析不了 / group 不存在（用 present 区分） */
+    /** Paths zk uses for grouping (missing paths = same-named dir); null = unparseable / group absent (use present) */
     actualPaths: string[] | null;
     pathsOk: boolean;
-    /** config.toml 里有没有这个名字的组头 */
+    /** Whether config.toml has a group header with this name */
     present: boolean;
     expectedTemplate: string;
     actualTemplate: string | null;
-    /** template 被用户改过不算「装坏了」，只如实展示；不影响 groupsOk / ready */
+    /** A user-changed template is not "broken"; display as-is; does not affect groupsOk / ready */
     templateOk: boolean;
     duplicate: boolean;
-    /** 组头前有 dsh-zdiary-kit 注释：`groups --fix` 允许改它的 paths */
+    /** dsh-zdiary-kit comment before group header: `groups --fix` may change its paths */
     owned: boolean;
-    /** group 缺失时：哪个现有 group 占着期望路径（典型：只改 dailyGroup） */
+    /** When group missing: which existing group occupies expected path (typical: only dailyGroup changed) */
     conflict?: string;
 }
-/** 两个 group 用了同一条路径：zk 命中哪个模板就只剩实现细节了（父子目录不算） */
+/** Two groups share one path: which template zk picks becomes an implementation detail (parent/child dirs excluded) */
 export interface GroupOverlap {
     a: string;
     b: string;
-    /** 两边共用的那条路径 */
+    /** The shared path */
     path: string;
 }
 export interface StructureStatus {
-    /** 配置里的结构模式（权威值：磁盘只用来显示「与配置不一致」） */
+    /** Structure mode from config (authoritative; disk only used to show "differs from config") */
     mode: Config['structure'];
     dirs: string[];
-    /** 配置要求但磁盘上没有的目录 */
+    /** Directories required by config but missing on disk */
     missing: string[];
     /**
-     * 盘上存在、但不属于当前结构的目录（只报告，不影响 ready）。
-     * 候选是 raw / notes/{四类}；`archive/` 不算 —— flat 库做过一次 supersede 就会自建它，
-     * 放进来会让每本用过 supersede 的 flat 库都被误报成「盘上有分层目录」。
+     * Directories on disk not belonging to current structure (report only, does not affect ready).
+     * Candidates are raw / notes/{four kinds}; `archive/` excluded — any flat vault that ever used supersede has it,
+     * and including it would falsely report layered dirs on every such flat vault.
      */
     extra: string[];
     ready: boolean;
-    /** layered 才要求有 AGENTS.md；present 如实反映磁盘（flat 下也可能是用户自己放的） */
+    /** AGENTS.md required only in layered; present reflects disk truth (flat may also have a user-placed one) */
     agents: {
         path: string;
         required: boolean;
         present: boolean;
     };
-    /** 配置期望的每个 group 与 config.toml 的对照（只读） */
+    /** Comparison of each expected group against config.toml (read-only) */
     groups: GroupStatus[];
-    /** 期望 group 里有两个要用同一条路径：配置本身冲突（例如 dailyDir 与某个 group 的路径一样），--fix 不会写 */
+    /** Two expected groups want the same path: config itself conflicts (e.g. dailyDir equals a group path); --fix will not write */
     expectedOverlaps: GroupOverlap[];
-    /** .zk/config.toml 里两个 group 的 paths 已经一样了（zk 命中哪个模板就只剩实现细节） */
+    /** Two groups in .zk/config.toml already share paths (which template zk picks becomes implementation detail) */
     actualOverlaps: GroupOverlap[];
-    /** 每个期望 group 都存在、paths 一致、且没有两个组共用一条路径；template 不参与（用户可能有意改过，见 templateOk） */
+    /** Every expected group exists, paths match, no two share a path; template excluded (users may edit intentionally, see templateOk) */
     groupsOk: boolean;
-    /** 给人看的差异说明；没有 .zk/config.toml 时为空（未初始化由 ready / 笔记本检查负责） */
+    /** Human-readable diff notes; empty without .zk/config.toml (uninitialized handled by ready / notebook checks) */
     groupWarnings: string[];
 }
 /**
- * 重叠说明（给人看的一行）；level = config 是配置本身冲突、file 是 config.toml 里已经撞了。
- * 同一对只报一次：两边都说一遍只会让设置页的告警更长。
- * 父子目录不算冲突（zk 按最具体的路径归组），所以措辞只说「同一条路径」。
+ * Overlap notes (one human-readable line each); level = config for config conflicts, file for collisions already in config.toml.
+ * Report each pair once: repeating both sides only lengthens settings warnings.
+ * Parent/child dirs are not conflicts (zk groups by most specific path), so wording says "same path".
  */
 export declare function groupOverlapNotes(st: Pick<StructureStatus, 'expectedOverlaps' | 'actualOverlaps'>): Array<{
     level: 'config' | 'file';
     text: string;
 }>;
-/** 结构一致性检查：只报告，不建目录、不改配置（设置页据此显示告警） */
+/** Structure consistency check: report only, no mkdir or config edits (settings shows warnings from this) */
 export declare function structureStatus(cfg: Config): StructureStatus;
 /**
- * 写根目录 AGENTS.md（缺了才写，已存在一律不覆盖 —— 模板允许用户改）。
- * layered 用完整版；flat 用精简版（不出现 raw / archive / WORKFLOW 这些 flat 没有的路径）。
- * 返回 true = 本次真的写了。
+ * Write root AGENTS.md (only if missing; never overwrite existing — users may edit templates).
+ * Layered uses full version; flat uses compact version (no raw / archive / WORKFLOW paths that flat lacks).
+ * Returns true = actually written this run.
  */
 export declare function writeAgentsTemplate(cfg: Config): boolean;
 /**
- * 写根目录角色人格模板（PERSONA.md；缺了才写，已存在绝不覆盖 —— 人格允许人改）。
- * 只走显式 opt-in（zk-kit init --with-persona / 设置页按钮）：默认升级不多一个文件。
+ * Write root persona template (PERSONA.md; only if missing, never overwrite — humans may edit persona).
+ * Explicit opt-in only (zk-kit init --with-persona / settings button): default upgrades add no extra file.
  *
- * 先 mkdir 再写：设置页的按钮在笔记本还没初始化时也可点（「先定人格、再建库」是合法顺序）。
- * 这里只建目录与人格文件，不碰 .zk / 模板 / 笔记；之后 ensureNotebook 幂等接管同一目录。
+ * mkdir before write: the settings button works before notebook init ("set persona first, then create library" is valid).
+ * Only creates the directory and persona file; does not touch .zk / templates / notes; ensureNotebook later takes over idempotently.
  */
 export declare function writePersonaTemplate(cfg: Config): {
     personaWritten: boolean;
 };
-/** 建好（或补好）笔记本；返回每一步各自做了没有，设置页直接展示 */
+/** Create (or fill in) the notebook; returns whether each step acted, shown directly in settings */
 export declare function ensureNotebook(cfg: Config, signal?: AbortSignal, opts?: EnsureOptions): Promise<EnsureResult>;
 export interface GroupFixUpdate {
     name: string;
     action: 'paths' | 'rename' | 'append' | 'skip';
     expectedPaths: string[];
     actualPaths?: string[] | null;
-    /** action=rename 时的旧组名 */
+    /** Old group name when action=rename */
     from?: string;
     reason?: string;
 }
 export interface GroupFixResult {
     notebook: string;
     changed: boolean;
-    /** 写前备份的路径（没有改动就是 null） */
+    /** Backup path written before changes (null when nothing changed) */
     backup: string | null;
     updates: GroupFixUpdate[];
     warnings: string[];
 }
 /**
- * 显式修复 group 配置（`zk-kit groups --fix`）：
- *   · 只改 dsh-zdiary-kit 自己写的 group（组头前有 `dsh-zdiary-kit` 注释）；
- *   · 只改 `paths` 行，或把同路径的旧组头改名（dailyGroup 变更）；
- *   · 写下去会让两个 group 用同一条路径时一律不写（父子目录不算）：
- *     期望路径自己就冲突时整轮不改，期望路径被别的 group 占着时只跳过那一个；
- *   · 用户自定义的 template / extra / 注释 / 顺序一律不动；
- *   · 写前备份 `.zk/config.toml.bak`，写临时文件后 rename。
+ * Explicitly repair group config (`zk-kit groups --fix`):
+ *   · Only change groups written by dsh-zdiary-kit (a `dsh-zdiary-kit` comment precedes the header);
+ *   · Only change `paths` lines or rename same-path old group headers (dailyGroup change);
+ *   · Never write if it would make two groups share a path (parent/child dirs excluded):
+ *     if expected paths themselves conflict, skip the whole round; if an expected path is occupied by another group, skip just that one;
+ *   · User templates / extra / comments / order never touched;
+ *   · Back up to `.zk/config.toml.bak` before writing; write temp file then rename.
  */
 export declare function fixGroupConfig(cfg: Config): GroupFixResult;

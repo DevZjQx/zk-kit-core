@@ -2,11 +2,11 @@ export interface InstallResult {
     path: string;
     version: string;
     asset: string;
-    /** 实际下载地址：换了镜像时不是 github.com */
+    /** Actual download URL: not github.com when a mirror is used */
     url: string;
-    /** 自定义镜像的 base（`ZK_DOWNLOAD_BASE`）；没换就是 null */
+    /** Custom mirror base (`ZK_DOWNLOAD_BASE`); null when not changed */
     mirror: string | null;
 }
-/** 给人看的一句话来源：装完要让用户知道刚才信任了谁 */
+/** Human-readable source label: after installation users should know whom they just trusted */
 export declare function sourceLabel(mirror: string | null): string;
 export declare function installZk(version: string, signal?: AbortSignal): Promise<InstallResult>;

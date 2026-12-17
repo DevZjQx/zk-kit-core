@@ -1,49 +1,50 @@
 import type { Config } from '../config/store.ts';
 export declare const RECALL_SIGNAL_FILE: string;
 export type RecallKind = 'search' | 'query' | 'recall';
-/** 每篇最多保留多少个不同召回日期，防止 sidecar 无限膨胀 */
+/** Max distinct recall dates kept per note to prevent unbounded sidecar growth */
 export declare const MAX_RECALL_DAYS = 30;
-/** 周审审计流的固定抽样比例（与分数无关、确定性） */
+/** Fixed sampling rate for weekly audit stream (score-independent, deterministic) */
 export declare const AUDIT_RATE = 0.1;
-/** 最近这么多天内被召回过的 MEMORY 条目，不算退役候选 */
+/** MEMORY entries recalled within this many days are not retirement candidates */
 export declare const RECALL_PROTECT_DAYS = 30;
 export interface RecallSignalEntry {
     count: number;
-    /** 最近一次召回日期（YYYY-MM-DD） */
+    /** Most recent recall date (YYYY-MM-DD) */
     last: string;
-    /** 去重后的召回日期（最多 MAX_RECALL_DAYS 个） */
+    /** Deduplicated recall dates (up to MAX_RECALL_DAYS) */
     days: string[];
-    /** 命中的检索种类（去重） */
+    /** Search kinds that hit (deduplicated) */
     queryKinds: RecallKind[];
-    /** 命中笔记的标题：给 MEMORY 的标题式 `[[来源]]` 做关联，不是查询词 / 正文 */
+    /** Hit note title: matches MEMORY's title-style `[[source]]`, not query terms / body */
     title: string;
 }
 export interface RecallSignal {
     version: 1;
-    /** 第一次计数的时间（ISO）；空串 = 还没有任何计数 */
+    /** Timestamp of first count (ISO); empty string = no counts yet */
     since: string;
     byPath: Record<string, RecallSignalEntry>;
 }
-/** 开关关闭 / 没有笔记本 / 文件坏了：一律空信号，调用方行为与改动前完全一致 */
+/** Switch off / no notebook / malformed file: always empty signal, caller behavior identical to before */
 export declare function readRecallSignal(cfg: Config): RecallSignal;
-/** 有实际召回记录才算「信号生效」；开关打开但空文件仍按老口径走。
- *  readRecallSignal 已按对象算好；未经它构造的手工对象（测试 / 外部）才 fallback 一次短路判断。 */
+/** Only actual recall records make the signal "active"; switch on but empty file follows the old behavior.
+ *  readRecallSignal computes this per object; manually constructed objects (tests / external) fall back to a short check. */
 export declare function hasRecallSignal(signal: RecallSignal): boolean;
-/** 命中时记一笔：同一批里的同 path 只记一次；失败静默（计数器，不是账本） */
+/** Record a hit: same path within one batch counted once; silent failures (counters, not a ledger) */
 export declare function bumpRecall(cfg: Config, hits: Array<{
     path: string;
     title?: string;
 }>, kind: RecallKind): void;
 /**
- * MEMORY 条目 → 完整 sidecar 条目。sidecar 的 path / stem / title 都建成键，
- * 所以标题式 `[[标题]]` 与路径式 `[[notes/x]]` 都能关联上（纯 JS、不跑 zk）。
- * `lastRecallOf` 与 `zk_memory_report` 的 recallDays / recallKinds 都走这一个入口 ——
- * 「哪条最后何时被召回」只许有一个口径。没有关联记录返回 null。
- * signal 只读、entry 是字符串，结果确定 —— 一次调用内按 entry 缓存，避免排序比较器重复解析。
+ * MEMORY entry → full sidecar entry. The sidecar's path / stem / title are all indexed as keys,
+ * so title-style `[[title]]` and path-style `[[notes/x]]` both match (pure JS, no zk run).
+ * `lastRecallOf` and `zk_memory_report`'s recallDays / recallKinds go through this single entry point —
+ * "which entry was last recalled and when" has one definition only. Returns null when no match.
+ * signal is read-only and entry is a string, so results are deterministic — cached per entry within a call
+ * to avoid repeated parsing in sort comparators.
  */
 export declare function recallEntryOf(signal: RecallSignal, entry: string): RecallSignalEntry | null;
 /**
- * MEMORY 条目 → 最近召回日期。复用 recallEntryOf 的同一份 lookup（行为与旧版逐字节一致），
- * 保证「哪条最后何时被召回」只有一个口径。
+ * MEMORY entry → most recent recall date. Reuses the same lookup in recallEntryOf (behavior byte-identical
+ * to older versions), ensuring one definition for "which entry was last recalled and when".
  */
 export declare function lastRecallOf(signal: RecallSignal, entry: string): string;

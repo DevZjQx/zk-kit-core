@@ -2,41 +2,41 @@ import type { Config } from '../config/store.ts';
 export interface TidyTagNote {
     path: string;
     title: string;
-    /** 可删的纯标签段数 */
+    /** Number of removable tag-only paragraphs */
     paragraphs: number;
-    /** 这些段里的标签（去重、保序） */
+    /** Tags in those paragraphs (deduplicated, order preserved) */
     tags: string[];
 }
 export interface TidyTagDrift {
     path: string;
     title: string;
-    /** 正文写了、frontmatter 没有的标签 */
+    /** Tags present in body but missing from frontmatter */
     tags: string[];
 }
 export interface TidyTagsResult {
-    /** true = 只报了计划，没有改文件 */
+    /** true = plan only, no files changed */
     dryRun: boolean;
-    /** 这次扫过并读过盘的笔记数 */
+    /** Notes scanned and read from disk in this run */
     scanned: number;
-    /** true = 笔记数触到扫描上限，结果不完整（只会漏收，不会误收） */
+    /** true = scan hit the note limit, results incomplete (can only miss, never over-clean) */
     truncated: boolean;
-    /** 没读的篇数（文件过大 / 读不出来）：不静默，输出里点名 */
+    /** Notes not read (too large / unreadable): never silent, listed in output */
     skipped: number;
-    /** 可收的篇数 */
+    /** Notes eligible for cleanup */
     notes: number;
-    /** 可收的标签段总数 */
+    /** Total removable tag paragraphs */
     paragraphs: number;
-    /** 实际写盘的篇数（dryRun 时恒为 0） */
+    /** Notes actually written (always 0 in dryRun) */
     changed: number;
     items: TidyTagNote[];
-    /** 人裁：正文标签不在 frontmatter（不自动改） */
+    /** Human decision: body tags missing from frontmatter (never auto-edited) */
     drift: TidyTagDrift[];
 }
 /**
- * 扫全库并按判据收标签段。幂等：清过的笔记下一次不再出现。
+ * Scan the library and clean tag paragraphs by the criterion. Idempotent: cleaned notes never reappear.
  *
- * 扫的是 zk 索引里的活笔记（`scanNotes` 已排除 raw / archive / meta），再按 dailyDir 跳过日记：
- * 日记模板没有 `tags` 格，正文 hashtag 在日记里是自由写法，不是要收的债。
+ * Scans live notes in the zk index (`scanNotes` already excludes raw / archive / meta), then skips journals by
+ * dailyDir: journal templates have no `tags` field, and body hashtags are free-form there, not debt to clean.
  */
 export declare function tidyTags(cfg: Config, opts?: {
     dryRun?: boolean;

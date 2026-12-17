@@ -1,11 +1,11 @@
 /**
- * R4 召回装配层（只读，检索之后的装配）。
+ * R4 recall assembly layer (read-only, post-search assembly).
  *
- * 检索（R1–R3）之后按词数预算把命中笔记拼成一段可直接读的上下文：
- * 只做机械装配，不读全文、不做语义判断 / LLM rerank、不跨回合 dedup、不新增 zk 进程。
- * 预算放不下就整条丢弃（不切半句）；`fit: 'degrade'` 时先降到索引行档再试一次，
- * 降级是显式状态（resolution / degraded），不是静默截断。检索侧的三态一并透出，
- * 免得「装配过的」被当成「全部命中」。
+ * After search (R1–R3), assemble matched notes into a directly readable context within a word budget:
+ * mechanical assembly only; no full reads, no semantic judgment / LLM rerank, no cross-turn dedup, no extra zk process.
+ * Anything over budget is dropped whole (never cut mid-sentence); `fit: 'degrade'` first falls back to index-line
+ * resolution and retries; degradation is explicit state (resolution / degraded), not silent truncation.
+ * The search side's tri-state is passed through so "assembled" is not mistaken for "all matches".
  */
 import type { Config } from '../config/store.ts'
 import { countWords } from './memory.ts'
@@ -19,9 +19,9 @@ import { searchNotesDetailed } from './zk.ts'
 import type { Completeness, NoteRecord, SearchOptions } from './zk.ts'
 
 export interface RecallOptions extends SearchOptions {
-  /** 词数预算（countWords 口径：CJK 2 字 1 词）；缺省 500，夹紧到 1–5000 */
+  /** Word budget (countWords rule: 2 CJK chars = 1 word); default 500, clamped to 1–5000 */
   budget?: number
-  /** 预算放不下时的档位：`whole` 整条丢弃（缺省，输出与旧版逐字节一致）；`degrade` 先降到索引行档再试一次 */
+  /** Behavior when over budget: `whole` drops whole entries (default, output byte-identical to old versions); `degrade` retries at index-line resolution */
   fit?: 'whole' | 'degrade'
 }
 
@@ -31,11 +31,11 @@ export interface RecallNote {
   title: string
   path: string
   absPath: string
-  /** 15.6：`## Summary` 首段 / frontmatter summary；老笔记为空串 */
+  /** 15.6: `## Summary` first paragraph / frontmatter summary; empty string for old notes */
   summary: string
   included: boolean
   reason: RecallReason
-  /** 仅 `fit: 'degrade'` 出现：这条以哪档分辨率装进正文（duplicate / empty / over-budget 不给） */
+  /** Only with `fit: 'degrade'`: resolution used to include this note (omitted for duplicate / empty / over-budget) */
   resolution?: 'detail' | 'line'
 }
 
@@ -43,24 +43,24 @@ export interface RecallResult {
   text: string
   used: number
   budget: number
-  /** 沿用检索侧三态：装配只覆盖本次检索到的候选，不代表库里没有别的 */
+  /** Same tri-state as search: assembly covers only candidates from this search, not the whole library */
   completeness: Completeness
   hasMore: boolean
   notes: RecallNote[]
-  /** R9：MEMORY.md 的活条目（`via: query` 的来源可以不在本次结果里） */
+  /** R9: live MEMORY.md entries (`via: query` sources may be outside current results) */
   entryPoints: EntryPoint[]
-  /** true = 命中的入口超过上限，只回了前几条（上限不许静默） */
+  /** true = matching entry points exceeded limit; only first few returned (limits never silent) */
   entryPointsTruncated: boolean
   /**
-   * true = `via: 'query'` 的入口已经写进 `text`（占同一份预算）；false = 预算放不下，还没写。
-   * 给 render 用：这是结构化状态，不要靠 `text.includes('入口…')` 反推 —— 笔记正文里也可能有那串字。
+   * true = `via: 'query'` entry points were written into `text` (sharing the same budget); false = did not fit, not written.
+   * For render: this is structured state, do not infer via `text.includes('Entry points...')` — note bodies could contain that string.
    */
   entryPointsInText: boolean
-  /** 死胡同探针：归档里与本次候选同名的废弃结论（零子进程；没有就是空数组） */
+  /** Dead-end probe: retired conclusions in archive with same titles as candidates (zero child processes; empty array if none) */
   counterEntries: CounterEntry[]
-  /** true = 归档扫描触到上限，只看了前 N 篇（没看全 ≠ 没有） */
+  /** true = archive scan hit limit, only first N read (not seeing all != none) */
   counterEntriesTruncated: boolean
-  /** 仅 `fit: 'degrade'` 出现：以 line 档装配的条数（降级是显式状态，不是静默截断） */
+  /** Only with `fit: 'degrade'`: count assembled at line resolution (degradation is explicit, not silent truncation) */
   degraded?: number
 }
 
@@ -68,16 +68,16 @@ export const DEFAULT_RECALL_BUDGET = 500
 export const MAX_RECALL_BUDGET = 5_000
 export const DEFAULT_RECALL_LIMIT = 30
 export const MAX_RECALL_LIMIT = 200
-/** line 档的固定截断点：detail 取前 40 词（countWords 口径）。固定规则渲染，不按剩余预算切半句 */
+/** Fixed truncation point for line resolution: first 40 words of detail (countWords rule). Fixed rendering, never cut by remaining budget */
 export const MAX_LINE_WORDS = 40
 
-/** 与 memory.ts 的 countWords 同一口径的 CJK 判定；不带 g flag，逐字 test 不会被 lastIndex 坑 */
+/** CJK detection matching countWords in memory.ts; no g flag so per-char test is not affected by lastIndex */
 const CJK_CHAR = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]/
 
 /**
- * 按 countWords 口径截前 max 词：CJK 2 字 1 词（逐字累加、ceil 进位），
- * 连续非 CJK 非空白算 1 词。超限就在那半个 CJK 字 / 那个词之前截断 ——
- * 截断点是固定的（MAX_LINE_WORDS），属于 line 档格式的一部分，不是按剩余预算切半句。
+ * Truncate to first max words by countWords: 2 CJK chars = 1 word (accumulate chars, ceil), contiguous non-CJK
+ * non-whitespace text = 1 word. Over limit truncates before that half CJK char / word —
+ * the cutoff is fixed (MAX_LINE_WORDS), part of line-resolution format, not cutting by remaining budget.
  */
 function truncateWords(text: string, max: number): string {
   if (max <= 0) return ''
@@ -102,14 +102,14 @@ function truncateWords(text: string, max: number): string {
   return text.slice(0, i).trimEnd()
 }
 
-/** 分组键：type 优先，其次首个标签，都没有归「未分类」。分组只决定装配的轮转顺序，组内保持检索顺序 */
+/** Group key: type first, then first tag, otherwise "Uncategorized". Grouping only affects round-robin order; within a group search order is preserved */
 function groupOf(n: NoteRecord): string {
   if (n.type) return n.type
   if (n.tags.length) return '#' + n.tags[0]
-  return '未分类'
+  return 'Uncategorized'
 }
 
-/** 各轮转一次地取：预算不会被排在最前的那一类全吃掉 */
+/** Take one from each group in rotation: the first group cannot eat the whole budget */
 function roundRobin(notes: NoteRecord[]): NoteRecord[] {
   const groups = new Map<string, NoteRecord[]>()
   for (const n of notes) {
@@ -129,19 +129,19 @@ function roundRobin(notes: NoteRecord[]): NoteRecord[] {
   return out
 }
 
-/** 与 feature.ts 的 detailOf 同口径：15.6 先用 summary，空串再退回 snippet / lead（lead 实测就是 H1） */
+/** Same rule as detailOf in feature.ts: 15.6 prefers summary, falls back to snippet / lead when empty (lead is practically H1) */
 function detailOf(n: NoteRecord): string {
   return n.summary || (n.snippet && n.snippet !== n.lead ? n.snippet : (n.lead ?? ''))
 }
 
 function entryText(n: NoteRecord, index: number): string {
   const badges = [n.type, ...n.tags.map((t) => '#' + t)].filter(Boolean)
-  const meta = [n.absPath || n.path, `全文 ${n.words} 词`, ...badges].filter(Boolean).join(' · ')
+  const meta = [n.absPath || n.path, `${n.words} words total`, ...badges].filter(Boolean).join(' · ')
   const detail = detailOf(n)
   return `## ${index + 1}. ${n.title || n.path}\n${meta}${detail ? '\n\n' + detail : ''}`
 }
 
-/** line 档（索引行）：`· 标题 — detail 前 40 词 · 绝对路径`。detail 与 entryText 同一份 detailOf 口径 */
+/** Line resolution (index line): `· Title — first 40 words of detail · absolute path`. detail uses same detailOf rule as entryText */
 function lineText(n: NoteRecord): string {
   const title = n.title || n.path
   const detail = truncateWords(detailOf(n), MAX_LINE_WORDS)
@@ -151,13 +151,13 @@ function lineText(n: NoteRecord): string {
 }
 
 /**
- * 一次检索 + 内存装配。候选数由 opts.limit 决定（缺省 30），不再为装配多起一个 zk 进程；
- * 每条附 absPath，需要全文时仍由宿主原生 read 取。
+ * One search + in-memory assembly. Candidate count is opts.limit (default 30); no extra zk process for assembly;
+ * each note includes absPath, and full text is still read via the host's native read.
  */
 export async function assembleRecall(cfg: Config, opts: RecallOptions = {}, signal?: AbortSignal): Promise<RecallResult> {
   const budget = Math.min(MAX_RECALL_BUDGET, Math.max(1, Math.trunc(Number(opts.budget) || DEFAULT_RECALL_BUDGET)))
   const limit = Math.min(MAX_RECALL_LIMIT, Math.max(1, Math.trunc(Number(opts.limit) || DEFAULT_RECALL_LIMIT)))
-  // degrade 是装配档位，不是检索参数：别把它透传给 zk
+  // degrade is an assembly mode, not a search parameter: do not pass it through to zk
   const { fit: fitOpt, ...searchOpts } = opts
   const degrade = fitOpt === 'degrade'
   const result = await searchNotesDetailed(cfg, {
@@ -168,15 +168,15 @@ export async function assembleRecall(cfg: Config, opts: RecallOptions = {}, sign
 
   const items: RecallNote[] = []
   const seen = new Set<string>()
-  // R9：入口卡排在装配正文之前。`via: 'query'` 的条目指向的笔记可以不在本次结果里 ——
-  // 这是卢曼的索引方向（关键词 → 卡号），`via: 'result'` 那些已经在这段正文里，不重复占预算。
+  // R9: entry cards precede assembled text. `via: 'query'` notes may be outside current results —
+  // this is Luhmann's index direction (keyword → card number); `via: 'result'` ones are already in this text, no duplicate budget.
   const entryPoints = entryPointsOf(cfg, result.notes, { query: opts.query })
   let entryPointsInText = false
   const entryLines = entryPoints.points.filter((p) => p.via === 'query')
-    .map((p) => `· ${p.entry} → ${p.resolved ? p.absPath : `[[${p.title}]]（用 zk_walk 走进去）`}`)
+    .map((p) => `· ${p.entry} → ${p.resolved ? p.absPath : `[[${p.title}]] (follow with zk_walk)`}`)
   let text = ''
   if (entryLines.length) {
-    const block = `入口（MEMORY 命中）：\n${entryLines.join('\n')}`
+    const block = `Entry points (MEMORY matches):\n${entryLines.join('\n')}`
     if (countWords(block) <= budget) {
       text = block
       entryPointsInText = true
@@ -202,12 +202,12 @@ export async function assembleRecall(cfg: Config, opts: RecallOptions = {}, sign
       continue
     }
     const entry = entryText(n, index)
-    // 整条试算：分隔符也计入预算，且 countWords 的 CJK 边界让逐条累加不准，直接算整段最稳
+    // Try the whole block: separators count too, and countWords CJK boundaries make incremental sums inaccurate, so measure the full text
     const candidate = text ? text + '\n\n' + entry : entry
     const words = countWords(candidate)
     if (words > budget) {
-      // degrade：detail 放不下先降 line 档再试一次；line 也放不下才记 over-budget。
-      // line 档不占 `## N.` 编号（索引行没有编号），编号仍只数 detail 档
+      // degrade: when detail does not fit, retry at line resolution; only mark over-budget if line does not fit either.
+      // line resolution takes no `## N.` number (index lines are unnumbered); numbers count detail entries only
       if (degrade) {
         const lineCandidate = text ? text + '\n\n' + lineText(n) : lineText(n)
         const lineWords = countWords(lineCandidate)
@@ -254,7 +254,7 @@ export async function assembleRecall(cfg: Config, opts: RecallOptions = {}, sign
     entryPointsInText,
     counterEntries: counters.entries,
     counterEntriesTruncated: counters.truncated,
-    // 新字段只在 degrade 模式出现：whole 模式保持旧返回形状，无损 JSON 与旧输出逐字节一致
+    // New field only appears in degrade mode: whole mode keeps old return shape, lossless JSON byte-identical to before
     ...(degrade ? { degraded } : {}),
   }
 }
