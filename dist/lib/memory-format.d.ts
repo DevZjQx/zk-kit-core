@@ -1,7 +1,17 @@
 /** Line-level rule (for memory page badges); shares RETIRED */
 export declare const RETIRED_ENTRY_RE: RegExp;
-/** List entries (including indented continuations). Prose without list items is not an entry — truncation handles paragraphs */
+/** Top-level list entries with their zero-based line ranges (end exclusive). Prose is not an entry. */
+export declare function memoryEntryRanges(lines: string[]): Array<{
+    entry: string;
+    start: number;
+    end: number;
+}>;
 export declare function splitMemoryEntries(body: string): string[];
+/** Omit whole entries, including indented continuations and attached fences, without touching the file. */
+export declare function omitMemoryEntries(body: string, omit: (entry: string) => boolean): {
+    body: string;
+    count: number;
+};
 /** true = entry first line is `[superseded ...]` (case-insensitive) */
 export declare function isRetiredEntry(entry: string): boolean;
 /** Date on the entry's first line; null when missing or invalid (`2026-99-99` is not guessed as December) */

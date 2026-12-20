@@ -11,10 +11,12 @@ export interface MemoryFileInfo {
     present: boolean;
     /** Words actually entering payload (after truncation) */
     words: number;
-    /** Original disk word count (including retired entries) — subtract retiredWords before showing "was X" so it reflects truncation only */
+    /** Original disk word count, including entries omitted before applying the budget */
     originalWords: number;
-    /** Words occupied by retired entries (kept on disk, omitted from injection; only MEMORY.md can be > 0) */
+    /** Words occupied by explicitly retired entries */
     retiredWords: number;
+    /** Words in active entries omitted because they point to superseded notes */
+    blockedWords?: number;
 }
 /** One persona file (PERSONA.md) */
 export interface PersonaFileInfo {
@@ -50,6 +52,8 @@ export interface MemoryPayload {
     retiredWords: number;
     /** Retired entry count (same rule as `zk_lint.memoryLinks.retired`) */
     retiredEntries: number;
+    /** Active entries omitted because they point to superseded notes */
+    blockedEntries?: number;
     /** Words used by truncation TOC (0 = no TOC) */
     tocWords: number;
     /** Memory format debt (same `memoryFormatDebt` as injection hints and `zk_lint`): retired entries excluded */
@@ -78,7 +82,7 @@ export declare function countWords(text: string): number;
  * fingerprint-invalidated cache: unchanged files (the common consecutive-step case) reuse the payload without
  * rereading or recounting; editing MEMORY.md is visible on the next evaluation.
  *
- * @param cfg - current config (only notebook and memoryBudgetWords are used)
+ * Source paths are also stamped: a note can be replaced or superseded without touching MEMORY.md.
  * @returns payload; `text === ''` means nothing to inject
  */
 export declare function buildMemoryPayload(cfg: Config): MemoryPayload;

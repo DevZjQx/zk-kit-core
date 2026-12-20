@@ -18,18 +18,16 @@
  *   · Parse failure / missing MEMORY.md always degrades to "omit this section", never fails search or claims complete.
  *
  * Parsing reuses lint / dream / memory rules: `splitMemoryEntries` / `isRetiredEntry` / `WIKI_LINK` /
- * `resolveWikiTarget` — retired lines excluded, explicit `archive/` links are "intentional references to old conclusions",
- * not live entry points.
+ * `resolveWikiTarget` — retired lines and active entries pointing at superseded paths are not live entry points.
  */
 import fs from 'node:fs'
 import path from 'node:path'
 import type { Config } from '../config/store.ts'
 import type { NoteRecord } from './zk.ts'
 import { parseFrontmatter } from './frontmatter.ts'
-import { withoutFences } from './fence.ts'
 import { isMetaPath } from './meta.ts'
 import { isRetiredEntry, splitMemoryEntries } from './memory-format.ts'
-import { normalizeTitle, resolveWikiTarget, WIKI_LINK, wikiIndex } from './wikilink.ts'
+import { normalizeTitle, resolveWikiTarget, supersededWikiPath, wikiIndex, wikiLinkTargets } from './wikilink.ts'
 
 /** Max entry points echoed at once: this is a human checklist, not a second result list */
 export const MAX_ENTRY_POINTS = 5
@@ -131,11 +129,9 @@ export function liveMemoryEntries(cfg: Config): MemoryEntry[] {
   const out: MemoryEntry[] = []
   for (const entry of splitMemoryEntries(body)) {
     if (isRetiredEntry(entry)) continue
-    // `[[...]]` inside code blocks are examples, not search entry points
-    const targets = [...withoutFences(entry).matchAll(WIKI_LINK)]
-      .map((match) => String(match[1] ?? '').trim())
-      .filter(Boolean)
-    if (targets.length === 0) continue
+    const targets = wikiLinkTargets(entry)
+    // One confirmed superseded source blocks the entire claim, even if another link is live.
+    if (!targets.length || targets.some((target) => supersededWikiPath(cfg, target))) continue
     out.push({ entry: (entry.split('\n', 1)[0] ?? '').replace(/\s+/g, ' ').trim(), targets })
   }
   return out

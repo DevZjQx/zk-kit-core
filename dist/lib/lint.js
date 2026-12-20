@@ -29,12 +29,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { backlinksOf, GRAPH_BUDGET_NOTES, graphEdges, indexLagHint, localDate, MAX_SCAN, scanNotes, scanNotesWithFlag, outlinksOf, parseErrorWarnings, } from './zk.js';
-import { normalizeTitle, resolveWikiTarget, WIKI_LINK, wikiIndex } from './wikilink.js';
+import { normalizeTitle, resolveWikiTarget, supersededWikiPath, WIKI_LINK, wikiIndex, wikiReplacementPath } from './wikilink.js';
 import { fenceMask } from './fence.js';
 import { emptyTemplateSlots } from './sections.js';
 import { tagCleanup } from './body-tags.js';
 import { parseFrontmatter } from './frontmatter.js';
-import { daysSinceDate, entryDate, isRetiredEntry, memoryFormatDebt, memoryOrderDebt, splitMemoryEntries } from './memory-format.js';
+import { daysSinceDate, entryDate, isRetiredEntry, memoryEntryRanges, memoryFormatDebt, memoryOrderDebt } from './memory-format.js';
 import { AGENTS_TEMPLATE, AGENTS_TEMPLATE_FLAT, TEMPLATE_SENTINELS, TEMPLATE_VERSION, templateVersionOf, WORKFLOW_LEGACY_MARK_RE, WORKFLOW_SENTINELS, WORKFLOW_TEMPLATE, WORKFLOW_VERSION, workflowVersionOf, } from './agents-template.js';
 import { PERSONA_TEMPLATE_SENTINELS, PERSONA_TEMPLATE_VERSION } from './persona-template.js';
 import { timelineCounts, timelineIssues } from './timeline.js';
@@ -189,10 +189,17 @@ export function memoryLinkIssues(cfg, notes, opts = {}) {
         files += 1;
         const lines = body.split('\n');
         const fenced = fenceMask(lines);
+        const entries = name === 'MEMORY.md' ? memoryEntryRanges(lines) : [];
+        let nextEntry = 0;
         for (let i = 0; i < lines.length; i++) {
             // `[[...]]` inside code blocks are examples, not source links
             if (fenced[i])
                 continue;
+            while (entries[nextEntry] && i >= entries[nextEntry].end)
+                nextEntry += 1;
+            const range = entries[nextEntry];
+            const activeEntry = range && i >= range.start ? range : undefined;
+            const retiredEntry = activeEntry && isRetiredEntry(activeEntry.entry);
             const line = lines[i] ?? '';
             for (const match of line.matchAll(WIKI_LINK)) {
                 links += 1;
@@ -200,9 +207,26 @@ export function memoryLinkIssues(cfg, notes, opts = {}) {
                 // Blank targets like `[[   ]]` are not links and not "broken": resolver returns missing for them
                 if (!target)
                     continue;
+                // Retired entries are history. Their successor is checked separately below.
+                if (retiredEntry)
+                    continue;
+                const archived = activeEntry && supersededWikiPath(cfg, target);
+                if (activeEntry && archived) {
+                    const key = `${name}\u0000${activeEntry.start}\u0000${target}`;
+                    if (seen.has(key))
+                        continue;
+                    seen.add(key);
+                    const replacementPath = wikiReplacementPath(cfg, archived);
+                    items.push({
+                        source: name, entry: collapse(lines[activeEntry.start] ?? ''), line: activeEntry.start + 1,
+                        link: target, reason: 'superseded', path: archived,
+                        ...(replacementPath ? { replacementPath } : {}),
+                    });
+                    continue;
+                }
                 const resolved = resolveWikiTarget(cfg, target, index, opts.completeness);
-                // Explicit archive/ links intentionally reference old conclusions (supersede rewrites links this way), not drift;
-                // when scan is incomplete, unknown is not a broken link — never report broken from a partial index
+                // Explicit archive links outside active entries are historical references. Other archived
+                // matches still warrant a link diagnostic, even when they did not block the entry.
                 if (resolved.status === 'live' || resolved.status === 'unknown' || resolved.explicit)
                     continue;
                 const issue = { reason: resolved.status === 'archived' ? 'superseded' : 'missing', path: resolved.path };
@@ -226,7 +250,7 @@ export function memoryLinkIssues(cfg, notes, opts = {}) {
             newestAt = order.newestAt;
             oldestTies = order.oldestTies;
             oldestDate = order.oldestDate;
-            for (const entry of splitMemoryEntries(body)) {
+            for (const { entry } of entries) {
                 const first = entry.split('\n', 1)[0] ?? '';
                 // Retired lines: kept on disk, omitted from injection; only check the new conclusion they point to is live
                 if (isRetiredEntry(entry)) {
@@ -277,7 +301,9 @@ export function formatMemoryLinks(bucket) {
     if (bucket.total > 0) {
         const sample = bucket.items.slice(0, 3).map((i) => {
             const why = i.reason === 'superseded' ? 'superseded' + (i.path ? ` → ${i.path}` : '') : 'missing';
-            return `${i.source} [[${i.link}]] (${why})`;
+            const where = i.line ? `${i.source}:${i.line}` : i.source;
+            const replacement = i.replacementPath ? `; replacement: ${i.replacementPath}` : '';
+            return `${where} [[${i.link}]] (${why}${replacement})`;
         }).join(', ');
         parts.push(`${bucket.total} broken — ${sample}${bucket.total > 3 ? ' …' : ''}`);
     }

@@ -28,38 +28,32 @@ function validDate(y, m, d) {
 function firstLine(entry) {
     return entry.split('\n', 1)[0] ?? '';
 }
-/** List entries (including indented continuations). Prose without list items is not an entry — truncation handles paragraphs */
-export function splitMemoryEntries(body) {
+/** Top-level list entries with their zero-based line ranges (end exclusive). Prose is not an entry. */
+export function memoryEntryRanges(lines) {
     const out = [];
-    let current = null;
-    const flush = () => {
-        if (current)
-            out.push(current.join('\n'));
-        current = null;
-    };
-    const lines = String(body ?? '').split('\n');
     const fenced = fenceMask(lines);
-    for (let i = 0; i < lines.length; i++) {
+    let start = -1;
+    for (let i = 0; i <= lines.length; i++) {
         const line = lines[i] ?? '';
-        // A whole fence belongs to the current entry: it neither starts a new entry nor misclassifies following lines
-        if (fenced[i]) {
-            if (current)
-                current.push(line);
+        if (fenced[i] || (start >= 0 && /^\s+\S/.test(line)))
             continue;
-        }
-        if (LIST_ITEM.test(line)) {
-            flush();
-            current = [line];
-        }
-        else if (current && /^\s+\S/.test(line)) {
-            current.push(line);
-        }
-        else {
-            flush();
-        }
+        if (start >= 0)
+            out.push({ entry: lines.slice(start, i).join('\n'), start, end: i });
+        start = LIST_ITEM.test(line) ? i : -1;
     }
-    flush();
     return out;
+}
+export function splitMemoryEntries(body) {
+    return memoryEntryRanges(String(body ?? '').split('\n')).map(({ entry }) => entry);
+}
+/** Omit whole entries, including indented continuations and attached fences, without touching the file. */
+export function omitMemoryEntries(body, omit) {
+    const lines = String(body ?? '').split('\n');
+    const ranges = memoryEntryRanges(lines).filter(({ entry }) => omit(entry));
+    // Keep blank separators: removing one could turn detached prose into a continuation.
+    for (const { start, end } of ranges.toReversed())
+        lines.splice(start, end - start);
+    return { body: lines.join('\n').replace(/\n{3,}/g, '\n\n').replace(/^(?:[^\S\n]*\n)+/, '').trimEnd(), count: ranges.length };
 }
 /** true = entry first line is `[superseded ...]` (case-insensitive) */
 export function isRetiredEntry(entry) {
@@ -126,36 +120,7 @@ export function memoryOrderDebt(body) {
  * Files on disk are untouched — omission only happens on the injection path; memory page / git still see them.
  */
 export function stripRetiredEntries(body) {
-    const out = [];
-    let count = 0;
-    let skipping = false;
-    const lines = String(body ?? '').split('\n');
-    const fenced = fenceMask(lines);
-    for (let i = 0; i < lines.length; i++) {
-        const line = lines[i] ?? '';
-        // `- [superseded ...]` inside fences are examples, not retirement checks
-        if (fenced[i]) {
-            out.push(line);
-            continue;
-        }
-        if (LIST_ITEM.test(line)) {
-            skipping = RETIRED.test(line);
-            if (skipping) {
-                count += 1;
-                continue;
-            }
-            out.push(line);
-            continue;
-        }
-        if (skipping) {
-            // Continuation lines and immediately following blank lines go with the entry: no holes left by deletion
-            if (!line.trim() || /^\s+\S/.test(line))
-                continue;
-            skipping = false;
-        }
-        out.push(line);
-    }
-    return { body: out.join('\n').replace(/\n{3,}/g, '\n\n').trim(), count };
+    return omitMemoryEntries(body, isRetiredEntry);
 }
 /**
  * Local calendar days since a date (not ms diff / 86400000 rounded — DST would give 6.958 days).

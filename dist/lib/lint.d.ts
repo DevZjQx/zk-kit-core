@@ -120,6 +120,10 @@ export interface LintMemoryLink {
     reason: 'missing' | 'superseded';
     /** Hit path (archive location when superseded; empty string when missing) */
     path: string;
+    /** First line of a blocked MEMORY entry (one-based). */
+    line?: number;
+    /** Live successor from the superseded note's metadata, when resolvable. */
+    replacementPath?: string;
 }
 export interface LintMemoryStale {
     /** Entry first line (whitespace collapsed, max 100 chars) */

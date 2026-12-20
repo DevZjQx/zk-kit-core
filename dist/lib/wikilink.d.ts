@@ -2,6 +2,7 @@ import type { Config } from '../config/store.ts';
 import type { Completeness } from './zk.ts';
 /** Accepts `[[path]]` / `[[path|alias]]` / `[[path#section]]` and captures the path part */
 export declare const WIKI_LINK: RegExp;
+export declare function wikiLinkTargets(text: string): string[];
 /** Normalize title: collapse whitespace + lowercase without altering characters (CJK unaffected; "A B" != "AB") */
 export declare function normalizeTitle(title: string): string;
 /**
@@ -34,5 +35,9 @@ export interface WikiResolution {
      */
     explicit: boolean;
 }
+/** Only deterministic path matches can block a MEMORY entry. Titles and IDs may be absent or ambiguous. */
+export declare function supersededWikiPath(cfg: Config, target: string, observe?: (file: string) => void): string | undefined;
+/** Suggest a replacement only if the stored link currently resolves to a live file. */
+export declare function wikiReplacementPath(cfg: Config, oldPath: string): string | undefined;
 /** Resolve a `[[target]]` to a concrete file: live / archived (including manual status) / missing / unknown */
 export declare function resolveWikiTarget(cfg: Config, target: string, index?: WikiIndex, completeness?: Completeness): WikiResolution;

@@ -40,6 +40,12 @@ After confirming differences, run `zk-kit groups --fix`. It only changes `paths`
 
 If the old archive directory is non-empty, config refuses to change `archiveDir`. Move archived files manually to the target preserving relative paths, then update config. Empty or nonexistent directories allow changes.
 
+## Superseded memory sources
+
+If an active top-level entry in `MEMORY.md` links to a superseded note by notebook-relative path, that entry is omitted from memory injection and Recall entry points. This covers notes moved into the archive, explicit archive paths in active entries, and notes marked `status: superseded` in place. Missing paths and bare titles or IDs are not grounds for blocking an entire entry.
+
+Run `zk-kit lint` (or `zk-kit lint --json`) to locate affected entries and see a live replacement path, if one was recorded. Review and update the claim yourself: the tool does not rewrite `MEMORY.md`. Mark intentionally retired entries with `[superseded YYYY-MM-DD]`; they stay on disk along with historical references.
+
 ## Index refresh
 
 After `append`, `link`, `new` summary backfill, and similar writes, core records a pending generation in `.zk/dsh-index-state.json` (`generation` greater than `indexedGeneration`). The next read protected by the index guard tries to refresh the incremental index, waiting up to 15 seconds. On timeout, failure, or another process refreshing, that read may see the old complete index and leave pending state for next time. Missing or interrupted indexes go through the cold-build path. CLI and plugin share `.zk/dsh-index.lock`, so the same notebook never starts two `zk index` runs.

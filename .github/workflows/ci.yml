@@ -1,0 +1,39 @@
+name: CI
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20.0.0'
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.4'
+      - name: Install zk
+        run: |
+          dir="$RUNNER_TEMP/zk-bin"
+          mkdir -p "$dir"
+          curl --fail --silent --show-error --location \
+            https://github.com/zk-org/zk/releases/download/v0.15.7/zk-v0.15.7-linux-amd64.tar.gz \
+            --output "$dir/zk.tar.gz"
+          tar -xzf "$dir/zk.tar.gz" -C "$dir" zk
+          "$dir/zk" --version
+          echo "$dir" >> "$GITHUB_PATH"
+      - run: bun install --frozen-lockfile
+      - run: bun --bun run typecheck
+      - run: bun test
+      - run: bun --bun run build
+      - name: Smoke-test installed npm package on Node.js 20
+        run: |
+          package="$(npm pack --pack-destination "$RUNNER_TEMP" --silent)"
+          prefix="$RUNNER_TEMP/zk-kit-install"
+          npm install --global --prefix "$prefix" --ignore-scripts "$RUNNER_TEMP/$package"
+          node scripts/smoke.mjs "$prefix/bin/zk-kit"

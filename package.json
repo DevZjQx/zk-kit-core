@@ -5,6 +5,7 @@
     "zk-kit": "dist/cli.js"
   },
   "devDependencies": {
+    "@types/bun": "^1.5.0",
     "@types/node": "^26.6.5",
     "typescript": "^7.0.2"
   },
@@ -26,6 +27,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json",
+    "test": "bun test",
     "cli": "bun src/cli.ts"
   }
 }

@@ -13,9 +13,15 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { withoutFences } from './fence.js';
 import { parseFrontmatter } from './frontmatter.js';
 /** Accepts `[[path]]` / `[[path|alias]]` / `[[path#section]]` and captures the path part */
 export const WIKI_LINK = /\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|[^\]]*)?\]\]/g;
+export function wikiLinkTargets(text) {
+    return withoutFences(text).split('\n')
+        .flatMap((line) => Array.from(line.matchAll(WIKI_LINK), (match) => match[1].trim()))
+        .filter(Boolean);
+}
 /** Normalize title: collapse whitespace + lowercase without altering characters (CJK unaffected; "A B" != "AB") */
 export function normalizeTitle(title) {
     return String(title ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
@@ -66,16 +72,21 @@ function fileStatus(abs) {
 function relOf(cfg, abs) {
     return path.relative(cfg.notebook, abs).split(path.sep).join('/');
 }
-/** Resolve a `[[target]]` to a concrete file: live / archived (including manual status) / missing / unknown */
-export function resolveWikiTarget(cfg, target, index, completeness = 'complete') {
-    const rel = String(target ?? '').replace(/\\/g, '/').replace(/^\.\//, '').trim();
+function targetPath(target) {
+    return target.replace(/\\/g, '/').replace(/^\.\//, '').trim();
+}
+/** Resolve only the literal path (including the old path of an archived note), never an index guess. */
+function resolveWikiPath(cfg, rel, observe) {
     if (!rel)
-        return { status: 'missing', path: '', explicit: false };
+        return undefined;
     const candidates = /\.md$/i.test(rel) ? [rel] : [rel, `${rel}.md`];
     const archive = cfg.archiveDir.replace(/\/+$/, '');
     for (const candidate of candidates) {
         const abs = path.resolve(cfg.notebook, candidate);
-        if (!insideNotebook(cfg, abs) || !isFile(abs))
+        if (!insideNotebook(cfg, abs))
+            continue;
+        observe?.(abs);
+        if (!isFile(abs))
             continue;
         const hit = relOf(cfg, abs);
         // An explicit archive/ path = intentional reference to an old conclusion (supersede rewrites links this way), not drift
@@ -88,11 +99,47 @@ export function resolveWikiTarget(cfg, target, index, completeness = 'complete')
     if (!rel.startsWith(`${archive}/`)) {
         for (const candidate of candidates) {
             const abs = path.resolve(cfg.notebook, archive, candidate);
-            if (!insideNotebook(cfg, abs) || !isFile(abs))
+            if (!insideNotebook(cfg, abs))
+                continue;
+            observe?.(abs);
+            if (!isFile(abs))
                 continue;
             return { status: 'archived', path: relOf(cfg, abs), explicit: false };
         }
     }
+}
+/** Only deterministic path matches can block a MEMORY entry. Titles and IDs may be absent or ambiguous. */
+export function supersededWikiPath(cfg, target, observe) {
+    const rel = targetPath(target);
+    if (!rel.includes('/') && !/\.md$/i.test(rel))
+        return undefined;
+    const hit = resolveWikiPath(cfg, rel, observe);
+    return hit?.status === 'archived' ? hit.path : undefined;
+}
+/** Suggest a replacement only if the stored link currently resolves to a live file. */
+export function wikiReplacementPath(cfg, oldPath) {
+    let content;
+    try {
+        content = fs.readFileSync(path.join(cfg.notebook, oldPath), 'utf8');
+    }
+    catch {
+        return undefined;
+    }
+    const [target] = wikiLinkTargets(parseFrontmatter(content).fields['superseded-by'] ?? '');
+    if (!target)
+        return undefined;
+    const hit = resolveWikiPath(cfg, targetPath(target));
+    return hit?.status === 'live' ? hit.path : undefined;
+}
+/** Resolve a `[[target]]` to a concrete file: live / archived (including manual status) / missing / unknown */
+export function resolveWikiTarget(cfg, target, index, completeness = 'complete') {
+    const rel = targetPath(String(target ?? ''));
+    if (!rel)
+        return { status: 'missing', path: '', explicit: false };
+    const direct = resolveWikiPath(cfg, rel);
+    if (direct)
+        return direct;
+    const archive = cfg.archiveDir.replace(/\/+$/, '');
     // Stable ID takes precedence over title; an index hit does not prove "live", so still check file status.
     // This makes path / title / id references give the same answer for `status: superseded`.
     const indexed = index?.byId.get(rel) ?? index?.byTitle.get(normalizeTitle(rel));

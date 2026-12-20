@@ -34,12 +34,12 @@ import {
   backlinksOf, GRAPH_BUDGET_NOTES, graphEdges, indexLagHint, localDate, MAX_SCAN, scanNotes, scanNotesWithFlag,
   outlinksOf, parseErrorWarnings,
 } from './zk.ts'
-import { normalizeTitle, resolveWikiTarget, WIKI_LINK, wikiIndex } from './wikilink.ts'
+import { normalizeTitle, resolveWikiTarget, supersededWikiPath, WIKI_LINK, wikiIndex, wikiReplacementPath } from './wikilink.ts'
 import { fenceMask } from './fence.ts'
 import { emptyTemplateSlots } from './sections.ts'
 import { tagCleanup } from './body-tags.ts'
 import { parseFrontmatter } from './frontmatter.ts'
-import { daysSinceDate, entryDate, isRetiredEntry, memoryFormatDebt, memoryOrderDebt, splitMemoryEntries } from './memory-format.ts'
+import { daysSinceDate, entryDate, isRetiredEntry, memoryEntryRanges, memoryFormatDebt, memoryOrderDebt } from './memory-format.ts'
 import type { FrontmatterFields } from './frontmatter.ts'
 import {
   AGENTS_TEMPLATE, AGENTS_TEMPLATE_FLAT, TEMPLATE_SENTINELS, TEMPLATE_VERSION, templateVersionOf,
@@ -189,6 +189,10 @@ export interface LintMemoryLink {
   reason: 'missing' | 'superseded'
   /** Hit path (archive location when superseded; empty string when missing) */
   path: string
+  /** First line of a blocked MEMORY entry (one-based). */
+  line?: number
+  /** Live successor from the superseded note's metadata, when resolvable. */
+  replacementPath?: string
 }
 
 export interface LintMemoryStale {
@@ -680,18 +684,39 @@ export function memoryLinkIssues(cfg: Config, notes: NoteRecord[], opts: MemoryI
 
     const lines = body.split('\n')
     const fenced = fenceMask(lines)
+    const entries = name === 'MEMORY.md' ? memoryEntryRanges(lines) : []
+    let nextEntry = 0
     for (let i = 0; i < lines.length; i++) {
       // `[[...]]` inside code blocks are examples, not source links
       if (fenced[i]) continue
+      while (entries[nextEntry] && i >= entries[nextEntry]!.end) nextEntry += 1
+      const range = entries[nextEntry]
+      const activeEntry = range && i >= range.start ? range : undefined
+      const retiredEntry = activeEntry && isRetiredEntry(activeEntry.entry)
       const line = lines[i] ?? ''
       for (const match of line.matchAll(WIKI_LINK)) {
         links += 1
         const target = String(match[1] ?? '').trim()
         // Blank targets like `[[   ]]` are not links and not "broken": resolver returns missing for them
         if (!target) continue
+        // Retired entries are history. Their successor is checked separately below.
+        if (retiredEntry) continue
+        const archived = activeEntry && supersededWikiPath(cfg, target)
+        if (activeEntry && archived) {
+          const key = `${name}\u0000${activeEntry.start}\u0000${target}`
+          if (seen.has(key)) continue
+          seen.add(key)
+          const replacementPath = wikiReplacementPath(cfg, archived)
+          items.push({
+            source: name, entry: collapse(lines[activeEntry.start] ?? ''), line: activeEntry.start + 1,
+            link: target, reason: 'superseded', path: archived,
+            ...(replacementPath ? { replacementPath } : {}),
+          })
+          continue
+        }
         const resolved = resolveWikiTarget(cfg, target, index, opts.completeness)
-        // Explicit archive/ links intentionally reference old conclusions (supersede rewrites links this way), not drift;
-        // when scan is incomplete, unknown is not a broken link — never report broken from a partial index
+        // Explicit archive links outside active entries are historical references. Other archived
+        // matches still warrant a link diagnostic, even when they did not block the entry.
         if (resolved.status === 'live' || resolved.status === 'unknown' || resolved.explicit) continue
         const issue = { reason: resolved.status === 'archived' ? 'superseded' : 'missing', path: resolved.path } as const
         const key = `${name}\u0000${target}`
@@ -714,7 +739,7 @@ export function memoryLinkIssues(cfg: Config, notes: NoteRecord[], opts: MemoryI
       newestAt = order.newestAt
       oldestTies = order.oldestTies
       oldestDate = order.oldestDate
-      for (const entry of splitMemoryEntries(body)) {
+      for (const { entry } of entries) {
         const first = entry.split('\n', 1)[0] ?? ''
         // Retired lines: kept on disk, omitted from injection; only check the new conclusion they point to is live
         if (isRetiredEntry(entry)) {
@@ -763,7 +788,9 @@ export function formatMemoryLinks(bucket: LintMemoryBucket): string | null {
   if (bucket.total > 0) {
     const sample = bucket.items.slice(0, 3).map((i) => {
       const why = i.reason === 'superseded' ? 'superseded' + (i.path ? ` → ${i.path}` : '') : 'missing'
-      return `${i.source} [[${i.link}]] (${why})`
+      const where = i.line ? `${i.source}:${i.line}` : i.source
+      const replacement = i.replacementPath ? `; replacement: ${i.replacementPath}` : ''
+      return `${where} [[${i.link}]] (${why}${replacement})`
     }).join(', ')
     parts.push(`${bucket.total} broken — ${sample}${bucket.total > 3 ? ' …' : ''}`)
   } else {

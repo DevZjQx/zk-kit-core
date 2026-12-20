@@ -26,6 +26,10 @@ node /path/to/zk-kit-core/dist/cli.js search 'Example'
 
 For a first trial, set `DSH_HOME` to a separate directory so it does not share config with an existing plugin. See the CLI guide for config paths and workspace rules.
 
+## Development checks
+
+Install zk 0.15.7 (or set `ZK_BIN` to its executable), then run `bun --bun run typecheck`, `bun test`, and `bun --bun run build`. CI also packs and installs the npm artifact and exercises the installed CLI on Node.js 20.0.0.
+
 ## Documentation
 
 - [CLI and config](docs/cli.md) covers zk installation, lookup order, config defaults, and multi-notebook commands.

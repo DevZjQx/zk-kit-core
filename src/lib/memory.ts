@@ -13,7 +13,7 @@
  *     then drop trailing sections of USER, finally keep only the first section of each; AGENTS.md is hard rules, never
  *     truncated (over budget alone only warns);
  *   · Retired entries (`- [superseded ...]`) stay on disk but are omitted from injection — retired by convention and
- *     should not consume budget;
+ *     should not consume budget. Active entries with a confirmed superseded source path are blocked as well;
  *   · Dropped paragraphs leave a **table of contents** (paragraph titles, counted in budget) so the agent can fetch
  *     bodies with native read — choosing which to read is the agent's job; the plugin only moves titles, never guesses relevance;
  *   · CJK counts as "1 word / 2 chars" — whitespace splitting severely underestimates CJK and makes budgets decorative.
@@ -29,7 +29,8 @@ import type { Config } from '../config/store.ts'
 import { DREAM_INTERVAL_DAYS, daysSinceDream, lastDreamDate } from './dream.ts'
 import { fenceMask } from './fence.ts'
 import { fileStamp } from './file-stamp.ts'
-import { entryDate, isRetiredEntry, memoryFormatDebt, memoryOrderDebt, splitMemoryEntries, stripRetiredEntries } from './memory-format.ts'
+import { entryDate, isRetiredEntry, memoryFormatDebt, memoryOrderDebt, omitMemoryEntries, splitMemoryEntries } from './memory-format.ts'
+import { supersededWikiPath, wikiLinkTargets } from './wikilink.ts'
 import type { MemoryFormatDebt, MemoryOrderDebt } from './memory-format.ts'
 import { templateVersionOf } from './agents-template.ts'
 import { hasRecallSignal, lastRecallOf, readRecallSignal, type RecallSignal } from './recall-signal.ts'
@@ -45,10 +46,12 @@ export interface MemoryFileInfo {
   present: boolean
   /** Words actually entering payload (after truncation) */
   words: number
-  /** Original disk word count (including retired entries) — subtract retiredWords before showing "was X" so it reflects truncation only */
+  /** Original disk word count, including entries omitted before applying the budget */
   originalWords: number
-  /** Words occupied by retired entries (kept on disk, omitted from injection; only MEMORY.md can be > 0) */
+  /** Words occupied by explicitly retired entries */
   retiredWords: number
+  /** Words in active entries omitted because they point to superseded notes */
+  blockedWords?: number
 }
 
 /** One persona file (PERSONA.md) */
@@ -87,6 +90,8 @@ export interface MemoryPayload {
   retiredWords: number
   /** Retired entry count (same rule as `zk_lint.memoryLinks.retired`) */
   retiredEntries: number
+  /** Active entries omitted because they point to superseded notes */
+  blockedEntries?: number
   /** Words used by truncation TOC (0 = no TOC) */
   tocWords: number
   /** Memory format debt (same `memoryFormatDebt` as injection hints and `zk_lint`): retired entries excluded */
@@ -113,10 +118,11 @@ export function formatFileShares(files: MemoryFileInfo[], tocWords = 0): string 
     .filter((f) => f.present || f.retiredWords > 0)
     .map((f) => {
       const label = f.name.replace(/\.md$/i, '')
-      const kept = Math.max(0, f.originalWords - f.retiredWords)
+      const kept = Math.max(0, f.originalWords - f.retiredWords - (f.blockedWords ?? 0))
       const truncated = kept > f.words ? ` (was ${kept})` : ''
       const retired = f.retiredWords > 0 ? ` (retired ${f.retiredWords})` : ''
-      return `${label} ${f.words}${truncated}${retired}`
+      const blocked = f.blockedWords ? ` (blocked ${f.blockedWords})` : ''
+      return `${label} ${f.words}${truncated}${retired}${blocked}`
     })
   if (tocWords > 0) parts.push(`TOC ${tocWords}`)
   return parts.join(' · ')
@@ -357,7 +363,9 @@ function readMeta(cfg: Config): Array<{ name: MetaName; body: string }> {
   for (const name of META_FILES) {
     let body = ''
     try {
-      body = fs.readFileSync(path.join(cfg.notebook, name), 'utf8').trim()
+      body = fs.readFileSync(path.join(cfg.notebook, name), 'utf8')
+      // Leading indentation can distinguish prose from a top-level MEMORY entry.
+      body = name === 'MEMORY.md' ? body.trimEnd() : body.trim()
     } catch { /* missing file = empty */ }
     out.push({ name, body })
   }
@@ -411,7 +419,7 @@ function dreamNote(cfg: Config): string {
 
 /** Cache only recent vaults: one process may serve multiple workspaces (each its own notebook) */
 const PAYLOAD_CACHE_MAX = 8
-const payloadCache = new Map<string, MemoryPayload>()
+const payloadCache = new Map<string, { payload: MemoryPayload; sources: Map<string, string> }>()
 
 /** DREAMS.md is not in the body, but "last dream N days ago" is part of the payload — changes must recompute */
 const STAMPED_FILES = [...PERSONA_META_FILES, ...META_FILES, 'DREAMS.md'] as const
@@ -422,7 +430,7 @@ function payloadKeyOf(cfg: Config): string {
   const now = new Date()
   const day = `${now.getFullYear()}-${now.getMonth() + 1}-${now.getDate()}`
   // Every budget affecting this payload must be in the key: config changes write no files, a missing key returns stale payload.
-  return `${cfg.notebook}|${cfg.memoryBudgetWords}|${cfg.personaBudgetWords}|${day}|${stamps}`
+  return `${cfg.notebook}|${cfg.archiveDir}|${cfg.memoryBudgetWords}|${cfg.personaBudgetWords}|${day}|${stamps}`
 }
 
 /**
@@ -432,33 +440,51 @@ function payloadKeyOf(cfg: Config): string {
  * fingerprint-invalidated cache: unchanged files (the common consecutive-step case) reuse the payload without
  * rereading or recounting; editing MEMORY.md is visible on the next evaluation.
  *
- * @param cfg - current config (only notebook and memoryBudgetWords are used)
+ * Source paths are also stamped: a note can be replaced or superseded without touching MEMORY.md.
  * @returns payload; `text === ''` means nothing to inject
  */
 export function buildMemoryPayload(cfg: Config): MemoryPayload {
   const key = payloadKeyOf(cfg)
   const hit = payloadCache.get(key)
-  if (hit) return hit
-  const value = computePayload(cfg)
-  if (payloadCache.size >= PAYLOAD_CACHE_MAX) {
+  if (hit && [...hit.sources].every(([file, stamp]) => fileStamp(file) === stamp)) return hit.payload
+  const sources = new Map<string, string>()
+  const payload = computePayload(cfg, (file) => {
+    if (!sources.has(file)) sources.set(file, fileStamp(file))
+  })
+  if (!hit && payloadCache.size >= PAYLOAD_CACHE_MAX) {
     const oldest = payloadCache.keys().next().value
     if (oldest !== undefined) payloadCache.delete(oldest)
   }
-  payloadCache.set(key, value)
-  return value
+  payloadCache.set(key, { payload, sources })
+  return payload
+}
+
+function eligibleMemory(cfg: Config, body: string, observeSource?: (file: string) => void) {
+  let retired = 0
+  const blocked: string[] = []
+  const filtered = omitMemoryEntries(body, (entry) => {
+    if (isRetiredEntry(entry)) {
+      retired += 1
+      return true
+    }
+    if (!wikiLinkTargets(entry).some((target) => supersededWikiPath(cfg, target, observeSource))) return false
+    blocked.push(entry)
+    return true
+  })
+  return { body: filtered.count ? filtered.body : body, retired, blocked }
 }
 
 /** Actual computation (uncached). Word counts computed once: truncation modifies only `original` copies; original counts stay here. */
-function computePayload(cfg: Config): MemoryPayload {
+function computePayload(cfg: Config, observeSource: (file: string) => void): MemoryPayload {
   const budget = cfg.memoryBudgetWords
   const files = readMeta(cfg)
   // Original disk text: alignment point for files[].originalWords and memory page; retired entries included
   const diskWords = new Map(files.map((f) => [f.name, countWords(f.body)]))
   const original = new Map(files.map((f) => [f.name, f.body]))
-  // Retired entries: kept on disk, omitted from injection. Strip first so truncation only sees live entries.
-  const omitted = stripRetiredEntries(original.get('MEMORY.md') ?? '')
-  if (omitted.count > 0) original.set('MEMORY.md', omitted.body)
-  // Word counts after stripping retired lines: used for "how much truncated", never counting omission as truncation
+  // Omit retired and blocked entries before budgeting so neither bodies nor TOC titles can resurface.
+  const { body: eligibleBody, retired, blocked } = eligibleMemory(cfg, original.get('MEMORY.md') ?? '', observeSource)
+  original.set('MEMORY.md', eligibleBody)
+  // Budget truncation does not count retired or blocked entries.
   const contentWords = new Map(files.map((f) => [f.name, countWords(original.get(f.name) ?? '')]))
   // Truncation rewrites this count; contentWords keeps originals for truncatedWords and files
   const words = new Map(contentWords)
@@ -544,17 +570,21 @@ function computePayload(cfg: Config): MemoryPayload {
   const bodies = present.map((f) => `## ${f.name}\n\n${escapeFrame(original.get(f.name) ?? '')}`)
   const keptWords = total()
   // Retired entries are not truncation: retired by convention, not squeezed out by budget
-  const omittedNote = omitted.count > 0 ? `Omitted ${omitted.count} retired entr${omitted.count === 1 ? 'y' : 'ies'} (see MEMORY.md)` : ''
-  // This notice costs words too: not counting it in words underreports usage
-  let finalWords = keptWords + countWords(toc) + countWords(omittedNote)
+  const omittedNote = retired > 0 ? `Omitted ${retired} retired entr${retired === 1 ? 'y' : 'ies'} (see MEMORY.md)` : ''
+  const blockedNote = blocked.length > 0 ? `Blocked ${blocked.length} stale MEMORY.md ${blocked.length === 1 ? 'entry' : 'entries'} (see zk-kit lint)` : ''
+  // These notices cost words too.
+  let finalWords = keptWords + countWords(toc) + countWords(omittedNote) + countWords(blockedNote)
   const contentSum = files.reduce((sum, f) => sum + (contentWords.get(f.name) ?? 0), 0)
   // Report "how much body was truncated", not net decrease: TOC also costs words; mixing makes it look like little was cut
   const truncatedWords = Math.max(0, contentSum - keptWords)
   // Retired entry words: kept on disk, omitted from injection — reported separately from truncation so "was X" reflects truncation only
-  const retiredWords = Math.max(0, (diskWords.get('MEMORY.md') ?? 0) - (contentWords.get('MEMORY.md') ?? 0))
+  // Count blocked entries with the eligible body so CJK rounding still happens once per file.
+  const activeWords = blocked.length ? countWords([eligibleBody, ...blocked].join('\n')) : (contentWords.get('MEMORY.md') ?? 0)
+  const retiredWords = Math.max(0, (diskWords.get('MEMORY.md') ?? 0) - activeWords)
+  const blockedWords = Math.max(0, activeWords - (contentWords.get('MEMORY.md') ?? 0))
 
   let memoryInner = ''
-  if (bodies.length > 0) {
+  if (bodies.length > 0 || blockedNote) {
     const notes: string[] = []
     // Include format debt with truncation (P1): measure first, omit whole suffix if it does not fit — notices cost words too.
     // When "drop by position only" is already reported, skip the undated half so the same number is not repeated.
@@ -564,6 +594,7 @@ function computePayload(cfg: Config): MemoryPayload {
       notes.push(`Truncated ${truncatedWords} word${truncatedWords === 1 ? '' : 's'}${append}`)
     }
     if (omittedNote) notes.push(omittedNote)
+    if (blockedNote) notes.push(blockedNote)
     // No dates at all means dropping by position: say so, do not let people think it was date-based
     // Use the in-memory format debt, not recounted here (retired inclusion would disagree)
     if (fellBack && truncatedWords > 0) {
@@ -655,18 +686,20 @@ function computePayload(cfg: Config): MemoryPayload {
     ratio: budget > 0 ? Math.round((finalWords / budget) * 100) / 100 : 0,
     truncatedWords,
     retiredWords,
-    retiredEntries: omitted.count,
+    retiredEntries: retired,
+    ...(blocked.length ? { blockedEntries: blocked.length } : {}),
     tocWords: countWords(toc),
     formatDebt: debt,
     orderDebt,
     templateVersion,
     files: files.map((f) => ({
       name: f.name,
-      present: f.body.length > 0,
+      present: f.body.trim().length > 0,
       words: words.get(f.name) ?? 0,
       // files[].body is always original file content (truncation only changes original copies); retired entries count in original
       originalWords: diskWords.get(f.name) ?? 0,
       retiredWords: f.name === 'MEMORY.md' ? retiredWords : 0,
+      ...(f.name === 'MEMORY.md' && blocked.length ? { blockedWords } : {}),
     })),
     persona: {
       present: personaBodies.length > 0,
@@ -834,13 +867,11 @@ export function memoryCapacity(cfg: Config, opts: MemoryCapacityOptions = {}): M
 
   let body = ''
   try { body = fs.readFileSync(path.join(cfg.notebook, 'MEMORY.md'), 'utf8') } catch { /* missing file = empty */ }
-  const debt = memoryFormatDebt(body)
-  const orderDebt = memoryOrderDebt(body)
-  const retired = stripRetiredEntries(body).count
-  // Retired entries are already omitted from injection, never dropped by budget — not listed in preview
-  const entries = splitMemoryEntries(body)
+  const { body: eligibleBody, retired } = eligibleMemory(cfg, body)
+  const debt = memoryFormatDebt(eligibleBody)
+  const orderDebt = memoryOrderDebt(eligibleBody)
+  const entries = splitMemoryEntries(eligibleBody)
     .map((entry, index) => ({ entry, index, date: entryDate(entry) }))
-    .filter((row) => !isRetiredEntry(row.entry))
   // Oldest date / tie count use the single rule (same memoryOrderDebt as injection hints, memory page, zk_lint),
   // so "N entries share a date" agrees between zk_context and weekly lint
   const oldestDate = orderDebt.oldestDate
