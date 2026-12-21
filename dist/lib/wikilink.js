@@ -15,8 +15,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { withoutFences } from './fence.js';
 import { parseFrontmatter } from './frontmatter.js';
-/** Accepts `[[path]]` / `[[path|alias]]` / `[[path#section]]` and captures the path part */
-export const WIKI_LINK = /\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|[^\]]*)?\]\]/g;
+/** Accepts `[[path]]` / `[[path|alias]]` / `[[path#section]]`, capturing the path and optional fragment. */
+export const WIKI_LINK = /\[\[([^\]|#]+)(?:#([^\]|]*))?(?:\|[^\]]*)?\]\]/g;
+export function isSessionEvidenceTarget(target) {
+    return /^raw\/.*\.jsonl$/i.test(target);
+}
 export function wikiLinkTargets(text) {
     return withoutFences(text).split('\n')
         .flatMap((line) => Array.from(line.matchAll(WIKI_LINK), (match) => match[1].trim()))
@@ -111,6 +114,8 @@ function resolveWikiPath(cfg, rel, observe) {
 /** Only deterministic path matches can block a MEMORY entry. Titles and IDs may be absent or ambiguous. */
 export function supersededWikiPath(cfg, target, observe) {
     const rel = targetPath(target);
+    if (isSessionEvidenceTarget(rel))
+        return undefined;
     if (!rel.includes('/') && !/\.md$/i.test(rel))
         return undefined;
     const hit = resolveWikiPath(cfg, rel, observe);
@@ -136,6 +141,9 @@ export function resolveWikiTarget(cfg, target, index, completeness = 'complete')
     const rel = targetPath(String(target ?? ''));
     if (!rel)
         return { status: 'missing', path: '', explicit: false };
+    // Dream checks raw Pi references separately, including their event fragments.
+    if (isSessionEvidenceTarget(rel))
+        return { status: 'unknown', path: '', explicit: false };
     const direct = resolveWikiPath(cfg, rel);
     if (direct)
         return direct;

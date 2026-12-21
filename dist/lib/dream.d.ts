@@ -1,7 +1,9 @@
 import type { Config } from '../config/store.ts';
 import type { Completeness, NoteRecord } from './zk.ts';
 import type { MemoryUsage } from './memory.ts';
-import type { NoteEvidence } from './evidence.ts';
+import type { EvidenceStatus, MemoryVerification, VerificationCitation, VerificationVerdict } from './memory-verification.ts';
+import type { EvidenceReference, NoteEvidence } from './evidence.ts';
+import type { EvidenceIssueReason, SessionLocation } from './session-evidence.ts';
 import type { DreamRetireCandidate } from './retire.ts';
 export { MAX_RETIRE, STALE_DAYS } from './retire.ts';
 export type { DreamRetireCandidate } from './retire.ts';
@@ -88,13 +90,28 @@ export interface DreamEvidenceSource extends NoteEvidence {
     hop: 1 | 2;
 }
 export interface DreamEvidenceEntry {
+    claimId: string;
+    /** One-based line in MEMORY.md at the time of this scan. */
+    line: number;
+    evidenceStatus: EvidenceStatus;
+    citations: VerificationCitation[];
+    superseded: boolean;
+    verdict: VerificationVerdict;
+    lastVerification?: MemoryVerification;
     /** Conclusion first-line summary (up to 100 chars, same rule as retireCandidates) */
     entry: string;
     /** YYYY-MM-DD; empty string when no parseable date */
     date: string;
-    /** true = no quote lines or external URLs anywhere in the source chain — gap reported explicitly */
+    /** No checkable material was found within the evidence scan. */
     unverified: boolean;
     sources: DreamEvidenceSource[];
+    locations: Array<SessionLocation & {
+        from: string;
+    }>;
+    issues: Array<EvidenceReference & {
+        from: string;
+        reason: EvidenceIssueReason;
+    }>;
 }
 /**
  * Side-by-side material: live MEMORY.md conclusions → source notes → quotes / external URLs.
@@ -106,10 +123,11 @@ export interface DreamEvidenceEntry {
 export interface DreamEvidence {
     /** Total live conclusions */
     total: number;
-    /** Conclusions with no checkable evidence */
+    /** Scanned conclusions with no checkable evidence (among entries below). */
     unverified: number;
     /** One line per conclusion (including unverified), up to MAX_EVIDENCE_ENTRIES */
     entries: DreamEvidenceEntry[];
+    verificationError?: string;
 }
 export interface DreamResult {
     notebook: string;
@@ -179,4 +197,6 @@ export declare function rejectionReason(note: NoteRecord): string | null;
  * other notes use frontmatter `date`, falling back to created only when neither exists (old note behavior unchanged).
  */
 export declare function noteDate(cfg: Config, note: NoteRecord): string;
+/** Record an explicit review for an exact MEMORY entry. Evidence is checked locally at save time. */
+export declare function verifyMemoryClaim(cfg: Config, claimId: string, verdict: VerificationVerdict, signal?: AbortSignal): Promise<MemoryVerification>;
 export declare function dreamNotebook(cfg: Config, opts?: DreamOptions, signal?: AbortSignal): Promise<DreamResult>;

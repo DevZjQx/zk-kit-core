@@ -40,6 +40,22 @@ After confirming differences, run `zk-kit groups --fix`. It only changes `paths`
 
 If the old archive directory is non-empty, config refuses to change `archiveDir`. Move archived files manually to the target preserving relative paths, then update config. Empty or nonexistent directories allow changes.
 
+## Dream session evidence
+
+Copy a Pi session JSONL export into the notebook's `raw/` directory. In a `MEMORY.md` entry or a linked note's `## References`, `## Quotes`, or `## Evidence` section, cite the top-level ID of the event you want to review, for example `[[raw/sessions/moon.jsonl#event=4cd3a1b2|Map tool result]]`. Each tool result has its own event ID.
+
+Run `zk-kit dream` for the notebook-relative file and 1-based line number. With `zk-kit dream --json`, each `evidence.entries[]` item exposes `locations` with the session ID, event ID, line, and citing file (`from`). The `issues` array identifies references Dream could not resolve and gives the reason. A session file can be up to 8 MiB. Dream follows up to two note hops before resolving session evidence.
+
+`unverified` is true when Dream finds no checkable material within its scan. Deciding whether the material supports the conclusion is a separate review.
+
+## Recording a MEMORY review
+
+Use `zk-kit dream --json` to find an entry's `claimId`, current `evidenceStatus`, and citations. Save your assessment with `zk-kit verify <claim-id> --verdict contradicted --json`. The available verdicts are `pending`, `supported`, `contradicted`, and `insufficient`.
+
+Each review appends the original entry, UTC check time, evidence references, and the superseded status at check time to `.zk/memory-verifications.json`. Use `zk-kit verify --history --json` to read all reviews, including those for edited or retired entries. The claim ID identifies the full entry text, so a changed entry gets its own review history.
+
+Dream shows the latest saved verdict alongside the current evidence and superseded status. Evidence checked on disk is `reachable` or `unreachable`. External URLs are `unchecked`. A mix of statuses appears as `partial`, and an empty set of citations appears as `none`.
+
 ## Superseded memory sources
 
 If an active top-level entry in `MEMORY.md` links to a superseded note by notebook-relative path, that entry is omitted from memory injection and Recall entry points. This covers notes moved into the archive, explicit archive paths in active entries, and notes marked `status: superseded` in place. Missing paths and bare titles or IDs are not grounds for blocking an entire entry.
@@ -53,3 +69,7 @@ After `append`, `link`, `new` summary backfill, and similar writes, core records
 When an editor rewrites an existing note body directly, directory mtime usually stays unchanged, so `doctor`'s directory time check may miss it. Run `zk-kit index` to rebuild, then search again.
 
 See the [CLI guide](cli.md) for standalone installation and path config.
+
+### Correcting a MEMORY entry
+
+Use `zk-kit correct <claim-id> --replacement "- New conclusion [[notes/source]]" --json` to preview a single-line replacement. Review the cited evidence and impact report, then repeat with `--confirm` to write MEMORY.md, retire the original entry, and check Recall entry points. Repeat the confirmed command to retry the Recall check after an interruption. The impact report covers direct path links and exact policy-text matches only. Review related files separately. Recall checks the displayed MEMORY entry points and does not establish semantic correctness of other notes.

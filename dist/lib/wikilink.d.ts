@@ -1,7 +1,8 @@
 import type { Config } from '../config/store.ts';
 import type { Completeness } from './zk.ts';
-/** Accepts `[[path]]` / `[[path|alias]]` / `[[path#section]]` and captures the path part */
+/** Accepts `[[path]]` / `[[path|alias]]` / `[[path#section]]`, capturing the path and optional fragment. */
 export declare const WIKI_LINK: RegExp;
+export declare function isSessionEvidenceTarget(target: string): boolean;
 export declare function wikiLinkTargets(text: string): string[];
 /** Normalize title: collapse whitespace + lowercase without altering characters (CJK unaffected; "A B" != "AB") */
 export declare function normalizeTitle(title: string): string;

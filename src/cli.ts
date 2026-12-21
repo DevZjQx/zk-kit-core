@@ -22,8 +22,10 @@ import type { LintResult } from './lib/lint.ts'
 import { assembleRecall } from './lib/recall.ts'
 import { entryPointLines, entryPointsOf } from './lib/entry-points.ts'
 import { archivedCounterparts, describeCounterEntries } from './lib/archive-probe.ts'
-import { dreamNotebook, STALE_DAYS } from './lib/dream.ts'
+import { dreamNotebook, STALE_DAYS, verifyMemoryClaim } from './lib/dream.ts'
 import type { DreamResult } from './lib/dream.ts'
+import { isVerificationVerdict, readMemoryVerifications, VERDICTS } from './lib/memory-verification.ts'
+import { correctMemoryClaim } from './lib/memory-correction.ts'
 import { tidyTags } from './lib/tidy.ts'
 import type { TidyTagsResult } from './lib/tidy.ts'
 
@@ -48,6 +50,10 @@ const HELP = `zk-kit — command line for dsh-zdiary-kit
   zk-kit lint [--stale-days 90] [--links-only] [--include-provenance] [--max 50]
                                       Checks: broken links / orphans / untagged / one-way links / stale / duplicate titles (read-only)
   zk-kit dream [--days N]             Promotion material: new in window / daily loose ends / most cited (read-only; without days, window follows DREAMS.md last dream)
+  zk-kit verify <claim-id> --verdict pending|supported|contradicted|insufficient [--json]
+  zk-kit verify --history [--json]   Show saved MEMORY reviews
+  zk-kit correct <claim-id> --replacement '- New conclusion' [--confirm] [--json]
+                                      Preview by default; --confirm writes and reruns Recall
   zk-kit tidy [--fix]                 Remove body tag paragraphs duplicated in frontmatter (dry run by default; --fix writes, idempotent)
   zk-kit query [-- <zk list args>]    Pass through to zk list (--notebook-dir / --format / -x are replaced)
   zk-kit index                        Rebuild index
@@ -246,9 +252,11 @@ function dreamReport(r: DreamResult): string {
   }
   if (r.evidence) {
     const e = r.evidence
-    lines.push(`Evidence check: ${e.total} live conclusion${e.total === 1 ? '' : 's'} · ${e.unverified} without checkable quotes (gaps, decide when writing DREAMS.md)`)
+    lines.push(`Evidence check: ${e.total} live conclusion${e.total === 1 ? '' : 's'} · ${e.unverified} without checkable material`)
+    if (e.verificationError) lines.push(`  ⚠ ${e.verificationError}`)
     for (const x of e.entries.slice(0, 10)) {
-      lines.push(`  · ${x.entry}${x.unverified ? '  ⚠ no quotes to check against' : ''}`)
+      lines.push(`  · ${x.entry}${x.unverified ? '  ⚠ no checkable material' : ''}`)
+      lines.push(`      MEMORY.md:${x.line} · ${x.claimId} · ${x.verdict} · evidence ${x.evidenceStatus}${x.superseded ? ' · superseded' : ''}${x.lastVerification ? ` · reviewed ${x.lastVerification.checkedAt}` : ''}`)
       for (const s of x.sources.slice(0, 3)) {
         const bits: string[] = []
         if (s.urls.length) bits.push('source ' + s.urls.join(', '))
@@ -256,8 +264,16 @@ function dreamReport(r: DreamResult): string {
         if (s.links.length) bits.push('one more hop ' + s.links.join(', '))
         lines.push(`      ${s.hop === 2 ? '↳ ' : ''}${s.path}${bits.length ? ': ' + bits.join(' · ') : ''}`)
       }
+      for (const loc of x.locations) {
+        const detail = loc.toolName ?? loc.role ?? loc.type
+        lines.push(`      ${loc.path}:${loc.line} · session ${loc.sessionId} · event ${loc.eventId} (${detail}) · via ${loc.from}`)
+      }
+      for (const issue of x.issues) {
+        const target = issue.anchor === undefined ? issue.target : `${issue.target}#${issue.anchor}`
+        lines.push(`      ⚠ ${issue.from}: ${target} (${issue.reason})`)
+      }
     }
-    lines.push('  (Material only: judge conclusions against quotes yourself; plugin never edits MEMORY.md)')
+    lines.push('  Review the cited material to assess each conclusion.')
   }
   if (r.newNotes.length) {
     lines.push('Promotion candidates:')
@@ -718,6 +734,45 @@ async function main(): Promise<void> {
       const days = Number(str(flags.days))
       const r = await dreamNotebook(cfg, Number.isFinite(days) && days > 0 ? { days } : {})
       print(json ? r : dreamReport(r), json)
+      return
+    }
+
+    case 'verify': {
+      const usage = `Usage: zk-kit verify <claim-id> --verdict ${VERDICTS.join('|')} [--json] or zk-kit verify --history [--json]`
+      if (flags.help === true) { print(usage, false); return }
+      if (Object.keys(flags).some((key) => !['json', 'history', 'verdict'].includes(key)) ||
+          (flags.json !== undefined && !json)) throw new ZkError(usage)
+      if (flags.history === true && pos.length === 0 && flags.verdict === undefined) {
+        const records = readMemoryVerifications(cfg)
+        print(json ? records : records.map((record) => {
+          const refs = record.evidence.map(({ target, anchor, status }) =>
+            `    ${target}${anchor === undefined ? '' : `#${anchor}`} (${status})`)
+          return [`${record.checkedAt} · ${record.verdict} · evidence ${record.evidenceStatus}${record.superseded ? ' · superseded' : ''} · ${record.claimId}`, `  ${record.claim}`, ...refs].join('\n')
+        }).join('\n') || 'No MEMORY verification records.', json)
+        return
+      }
+      const verdict = flags.verdict
+      if (pos.length !== 1 || flags.history !== undefined || !isVerificationVerdict(verdict)) throw new ZkError(usage)
+      const r = await verifyMemoryClaim(cfg, pos[0]!, verdict)
+      print(json ? r : `Recorded ${r.verdict} · evidence ${r.evidenceStatus}${r.superseded ? ' · superseded' : ''} · ${r.checkedAt}`, json)
+      return
+    }
+
+    case 'correct': {
+      const usage = `Usage: zk-kit correct <claim-id> --replacement "- New conclusion" [--confirm] [--json]`
+      const replacement = str(flags.replacement)
+      if (pos.length !== 1 || !replacement || Object.keys(flags).some((key) => !['json', 'replacement', 'confirm'].includes(key))) {
+        throw new ZkError(usage)
+      }
+      const result = await correctMemoryClaim(cfg, {
+        claimId: pos[0]!, replacement,
+        confirm: flags.confirm === true || flags.confirm === 'true',
+      })
+      print(json ? result : `${result.dryRun ? 'Preview' : 'Applied'} correction: ${result.affectedEntries} claim → ${result.replacement}` +
+        `\nLinked notes to review (not modified): ${result.affectedNotes.join(', ') || 'none detected'}` +
+        `\nExact policy-text matches (not modified): ${result.affectedRules.join(', ') || 'none detected'}` +
+        `\nImpact scope: ${result.impact.scope}; ${result.impact.complete ? 'files checked' : `incomplete; unreadable: ${result.impact.unreadable.join(', ')}`}` +
+        (result.dryRun ? '\nRe-run with --confirm to write.' : `\nRecall: replacement ${result.recall.foundReplacement ? 'found' : 'not found'}; stale claim ${result.recall.staleClaimPresent ? 'still found' : 'not found'}`), json)
       return
     }
 

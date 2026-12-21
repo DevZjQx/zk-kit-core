@@ -18,8 +18,12 @@ import { withoutFences } from './fence.ts'
 import { parseFrontmatter } from './frontmatter.ts'
 import type { Completeness } from './zk.ts'
 
-/** Accepts `[[path]]` / `[[path|alias]]` / `[[path#section]]` and captures the path part */
-export const WIKI_LINK = /\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|[^\]]*)?\]\]/g
+/** Accepts `[[path]]` / `[[path|alias]]` / `[[path#section]]`, capturing the path and optional fragment. */
+export const WIKI_LINK = /\[\[([^\]|#]+)(?:#([^\]|]*))?(?:\|[^\]]*)?\]\]/g
+
+export function isSessionEvidenceTarget(target: string): boolean {
+  return /^raw\/.*\.jsonl$/i.test(target)
+}
 
 export function wikiLinkTargets(text: string): string[] {
   return withoutFences(text).split('\n')
@@ -132,6 +136,7 @@ function resolveWikiPath(cfg: Config, rel: string, observe?: (file: string) => v
 /** Only deterministic path matches can block a MEMORY entry. Titles and IDs may be absent or ambiguous. */
 export function supersededWikiPath(cfg: Config, target: string, observe?: (file: string) => void): string | undefined {
   const rel = targetPath(target)
+  if (isSessionEvidenceTarget(rel)) return undefined
   if (!rel.includes('/') && !/\.md$/i.test(rel)) return undefined
   const hit = resolveWikiPath(cfg, rel, observe)
   return hit?.status === 'archived' ? hit.path : undefined
@@ -153,6 +158,8 @@ export function resolveWikiTarget(
 ): WikiResolution {
   const rel = targetPath(String(target ?? ''))
   if (!rel) return { status: 'missing', path: '', explicit: false }
+  // Dream checks raw Pi references separately, including their event fragments.
+  if (isSessionEvidenceTarget(rel)) return { status: 'unknown', path: '', explicit: false }
   const direct = resolveWikiPath(cfg, rel)
   if (direct) return direct
   const archive = cfg.archiveDir.replace(/\/+$/, '')

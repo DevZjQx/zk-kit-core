@@ -22,14 +22,16 @@ import { withoutFences } from './fence.js';
 // memory.ts also imports this module (DREAM_INTERVAL_DAYS / daysSinceDream): used only at runtime,
 // circular references are safe in ESM — never call memoryUsage at module top level.
 import { memoryUsage } from './memory.js';
-import { entryDate, isRetiredEntry, splitMemoryEntries, stripRetiredEntries } from './memory-format.js';
+import { entryDate, isRetiredEntry, memoryEntryRanges, stripRetiredEntries } from './memory-format.js';
+import { appendMemoryVerification, citationStatus, isVerificationVerdict, memoryClaimId, readMemoryVerifications } from './memory-verification.js';
 import { isDayString } from './dates.js';
 import { isMetaPath } from './meta.js';
-import { MAX_EVIDENCE_ENTRIES, MAX_EVIDENCE_SOURCES, MAX_EVIDENCE_TARGETS, noteEvidenceOf, } from './evidence.js';
-import { normalizeTitle, noteKey, resolveWikiTarget, WIKI_LINK, wikiIndex } from './wikilink.js';
+import { MAX_EVIDENCE_ENTRIES, MAX_EVIDENCE_SOURCES, MAX_EVIDENCE_TARGETS, evidenceReferencesOf, noteEvidenceOf, } from './evidence.js';
+import { sessionEvidenceResolver } from './session-evidence.js';
+import { normalizeTitle, noteKey, resolveWikiTarget, supersededWikiPath, WIKI_LINK, wikiIndex, wikiLinkTargets } from './wikilink.js';
 import { AUDIT_RATE, hasRecallSignal, readRecallSignal } from './recall-signal.js';
 // Mechanical retirement rules live in lib/retire.ts (shared parsing rules with lint).
-import { retireCandidatesOf, retireEntrySummary, sourceTargetsOf } from './retire.js';
+import { retireCandidatesOf, retireEntrySummary } from './retire.js';
 export { MAX_RETIRE, STALE_DAYS } from './retire.js';
 /** Max items returned per section */
 export const MAX_ITEMS = 50;
@@ -241,73 +243,139 @@ function promotionsOf(cfg, notes) {
     }
     return out;
 }
-/**
- * Evidence lookup (read-only): lay out each live MEMORY conclusion's `[[source]]` chain next to quotes / external URLs.
- *
- * Two hops max, no full-graph walk: hop 1 is the entry's `[[source]]`; hop 2 only follows `[[links]]` in those notes'
- * "References / Quotes" sections. All local disk reads, zero zk child processes; `raw/` source material is not indexed
- * but path links still read it (exactly what checking against original text needs).
- * Unresolved / meta files / out-of-bounds are skipped — no guessing, patching, or writing.
- *
- * Only returned when live entries exist; without MEMORY.md or with only retired lines the key is omitted and old vault output is byte-identical.
- */
-function evidenceOfMemory(cfg, notes) {
-    let body = '';
+/** Read the entries used by both Dream and explicit verification. */
+function readMemoryClaims(cfg) {
+    let body;
     try {
         body = fs.readFileSync(path.join(cfg.notebook, 'MEMORY.md'), 'utf8');
     }
-    catch {
-        return null;
+    catch (err) {
+        if (err.code === 'ENOENT')
+            return [];
+        throw err;
     }
-    const live = splitMemoryEntries(body).filter((entry) => !isRetiredEntry(entry));
+    return memoryEntryRanges(body.split('\n'));
+}
+function evidenceOfMemory(cfg, notes, completeness) {
+    const live = readMemoryClaims(cfg).filter(({ entry }) => !isRetiredEntry(entry));
     if (!live.length)
         return null;
+    const check = memoryEvidenceChecker(cfg, notes, completeness);
+    const latest = new Map();
+    let verificationError;
+    try {
+        for (const record of readMemoryVerifications(cfg))
+            latest.set(record.claimId, record);
+    }
+    catch (err) {
+        verificationError = err.message;
+    }
+    const entries = live.slice(0, MAX_EVIDENCE_ENTRIES).map(({ entry, start }) => {
+        const report = check(entry, start + 1);
+        const lastVerification = latest.get(report.claimId);
+        return { ...report, verdict: lastVerification?.verdict ?? 'pending', ...(lastVerification ? { lastVerification } : {}) };
+    });
+    return {
+        total: live.length, unverified: entries.filter((entry) => entry.unverified).length, entries,
+        ...(verificationError === undefined ? {} : { verificationError }),
+    };
+}
+/** Follow up to two note hops and check session citations in each reached reference section. */
+function memoryEvidenceChecker(cfg, notes, completeness) {
     const index = wikiIndex(notes);
-    const entries = [];
-    let unverified = 0;
-    for (const entry of live.slice(0, MAX_EVIDENCE_ENTRIES)) {
-        // First-line summary uses same rule as retireCandidates (lib/retire.ts); one MEMORY must not have two summaries
-        const one = retireEntrySummary(entry);
+    const resolveSession = sessionEvidenceResolver(cfg.notebook);
+    return (entry, line) => {
         const sources = [];
-        const seen = new Set();
-        let hasTruth = false;
-        const collect = (targets, hop, cap) => {
+        const locations = [];
+        const issues = [];
+        const seenPaths = new Set();
+        const localQuotePaths = new Set();
+        const noteCitations = (refs, from) => {
             const next = [];
-            for (const target of targets.slice(0, MAX_EVIDENCE_TARGETS)) {
-                if (sources.length >= cap)
-                    break;
-                const hit = resolveWikiTarget(cfg, target, index);
-                if (hit.status === 'missing' || hit.status === 'unknown' || !hit.path || isMetaPath(hit.path) || seen.has(hit.path))
+            for (const ref of refs) {
+                if (ref.anchor === undefined) {
+                    next.push({ ref, from });
                     continue;
-                seen.add(hit.path);
-                let content = '';
+                }
+                const result = resolveSession(ref.target, ref.anchor);
+                if (typeof result === 'string')
+                    issues.push({ ...ref, from, reason: result });
+                else
+                    locations.push({ ...result, from });
+            }
+            return next;
+        };
+        const collect = (citations, hop, cap) => {
+            const next = [];
+            while (citations.length && sources.length < cap) {
+                const { ref, from } = citations.shift();
+                const hit = resolveWikiTarget(cfg, ref.target, index, completeness);
+                const reason = hit.status === 'missing' ? 'missing-note'
+                    : hit.status === 'unknown' ? (hit.path ? 'unreadable-note' : 'unresolved-note')
+                        : isMetaPath(hit.path) ? 'metadata-file' : undefined;
+                if (reason) {
+                    issues.push({ ...ref, from, reason });
+                    continue;
+                }
+                if (seenPaths.has(hit.path))
+                    continue;
+                seenPaths.add(hit.path);
+                let content;
                 try {
                     content = fs.readFileSync(path.join(cfg.notebook, hit.path), 'utf8');
                 }
                 catch {
+                    issues.push({ ...ref, from, reason: 'unreadable-note' });
                     continue;
                 }
-                const ev = noteEvidenceOf(content);
-                if (ev.quotes.length || ev.urls.length)
-                    hasTruth = true;
+                const { references, hasLocalQuote, ...ev } = noteEvidenceOf(content);
+                if (hasLocalQuote)
+                    localQuotePaths.add(hit.path);
                 sources.push({ path: hit.path, hop, ...ev });
-                next.push(...ev.links);
+                next.push(...noteCitations(references, hit.path));
             }
             return next;
         };
-        const firstTargets = sourceTargetsOf(entry);
-        // Reserve one slot for hop 2: the next hop from references is often where truth lives and must not be crowded out by hop 1.
-        // If hop 2 does not fill it, give the slot back to hop 1; seen prevents duplicates; total always ≤ MAX_EVIDENCE_SOURCES.
-        const second = collect(firstTargets, 1, MAX_EVIDENCE_SOURCES - 1);
-        if (second.length)
-            collect(second, 2, MAX_EVIDENCE_SOURCES);
+        const first = noteCitations(evidenceReferencesOf(withoutFences(entry)).slice(0, MAX_EVIDENCE_TARGETS), 'MEMORY.md');
+        // Reserve one of the four note slots for the next hop, then use any spare space for hop 1.
+        const second = collect(first, 1, MAX_EVIDENCE_SOURCES - 1);
+        collect(second.slice(0, MAX_EVIDENCE_TARGETS), 2, MAX_EVIDENCE_SOURCES);
         if (sources.length < MAX_EVIDENCE_SOURCES)
-            collect(firstTargets, 1, MAX_EVIDENCE_SOURCES);
-        if (!hasTruth)
-            unverified += 1;
-        entries.push({ entry: one, date: entryDate(entry) ?? '', unverified: !hasTruth, sources });
-    }
-    return { total: live.length, unverified, entries };
+            collect(first, 1, MAX_EVIDENCE_SOURCES);
+        const hasMaterial = locations.length > 0 || sources.some((source) => source.quotes.length || source.urls.length);
+        const citations = [
+            ...locations.map(({ path, eventId, from }) => ({ target: path, anchor: `event=${eventId}`, from, status: 'reachable' })),
+            ...sources.flatMap(({ path, urls }) => [
+                ...(localQuotePaths.has(path) ? [{ target: path, status: 'reachable' }] : []),
+                ...urls.map((url) => ({ target: url, from: path, status: 'unchecked' })),
+            ]),
+            ...issues.map((issue) => ({
+                ...issue, status: issue.reason === 'unresolved-note' || issue.reason === 'session-too-large' ? 'unchecked' : 'unreachable',
+            })),
+        ];
+        return {
+            claimId: memoryClaimId(entry), line, entry: retireEntrySummary(entry), date: entryDate(entry) ?? '',
+            superseded: isRetiredEntry(entry) || wikiLinkTargets(entry).some((target) => supersededWikiPath(cfg, target) !== undefined),
+            evidenceStatus: citationStatus(citations), unverified: !hasMaterial, sources, locations, issues, citations,
+        };
+    };
+}
+/** Record an explicit review for an exact MEMORY entry. Evidence is checked locally at save time. */
+export async function verifyMemoryClaim(cfg, claimId, verdict, signal) {
+    if (!isVerificationVerdict(verdict))
+        throw new Error(`Invalid verification verdict: ${verdict}`);
+    if (!/^[a-f0-9]{64}$/.test(claimId))
+        throw new Error('Expected a full claimId from dream');
+    const { notes, completeness } = await scanNotes(cfg, {}, signal);
+    const claim = readMemoryClaims(cfg).find(({ entry }) => memoryClaimId(entry) === claimId);
+    if (!claim)
+        throw new Error('MEMORY entry changed or no longer exists. Run dream for its current claimId.');
+    const { evidenceStatus, superseded, citations } = memoryEvidenceChecker(cfg, notes, completeness)(claim.entry, claim.start + 1);
+    const record = {
+        claimId, claim: claim.entry, verdict, superseded, evidenceStatus, evidence: citations, checkedAt: new Date().toISOString(),
+    };
+    appendMemoryVerification(cfg, record);
+    return record;
 }
 export async function dreamNotebook(cfg, opts = {}, signal) {
     const now = opts.now ?? new Date();
@@ -464,7 +532,7 @@ export async function dreamNotebook(cfg, opts = {}, signal) {
             auditSamples.push(candidateOf(pool[i], ''));
     }
     // Evidence lookup: returns null with no live MEMORY entries, so the whole key is omitted below
-    const evidence = evidenceOfMemory(cfg, notes);
+    const evidence = evidenceOfMemory(cfg, notes, scan.completeness);
     return {
         notebook: cfg.notebook,
         windowDays,

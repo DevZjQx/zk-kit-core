@@ -12,7 +12,7 @@
  */
 import { parseFrontmatter } from './frontmatter.js';
 import { fenceMask } from './fence.js';
-import { WIKI_LINK } from './wikilink.js';
+import { isSessionEvidenceTarget, WIKI_LINK } from './wikilink.js';
 /** Max quotes / URLs / next-hop links per source */
 export const MAX_EVIDENCE_QUOTES = 3;
 export const MAX_EVIDENCE_URLS = 3;
@@ -36,6 +36,18 @@ const ANY_HEADING = /^#{1,6}\s+/;
 const URL = /https?:\/\/[^\s<>"'`\(\)\]（）【】「」《》」，。；：！？、]+/g;
 const URL_TAIL = /[.,;:!?，。；：！？、）】》」]+$/;
 const LIST_MARK = /^\s*(?:[-*+]|\d+[.)])\s+/;
+export function evidenceReferencesOf(text) {
+    const references = new Map();
+    for (const match of text.matchAll(WIKI_LINK)) {
+        const target = match[1].trim();
+        if (!target)
+            continue;
+        const anchor = isSessionEvidenceTarget(target) ? (match[2] ?? '').trim() : undefined;
+        const key = JSON.stringify([target, anchor]);
+        references.set(key, anchor === undefined ? { target } : { target, anchor });
+    }
+    return [...references.values()];
+}
 function pushUnique(out, value, cap) {
     const v = String(value ?? '').trim();
     if (!v || out.includes(v) || out.length >= cap)
@@ -56,6 +68,8 @@ export function noteEvidenceOf(content) {
     const quotes = [];
     const urls = [];
     const links = [];
+    const references = [];
+    let hasLocalQuote = false;
     let inside = false;
     for (let i = 0; i < lines.length; i++) {
         const line = lines[i] ?? '';
@@ -67,15 +81,29 @@ export function noteEvidenceOf(content) {
         }
         if (!inside)
             continue;
-        const text = line.replace(LIST_MARK, '').replace(/\s+/g, ' ').trim();
+        const text = line.replace(LIST_MARK, '').trim();
         if (!text)
             continue;
-        pushUnique(quotes, text.length > MAX_QUOTE_CHARS ? text.slice(0, MAX_QUOTE_CHARS) + '…' : text, MAX_EVIDENCE_QUOTES);
-        for (const m of text.matchAll(URL)) {
+        const refs = evidenceReferencesOf(text);
+        for (const ref of refs) {
+            if (ref.anchor === undefined)
+                pushUnique(links, ref.target, MAX_EVIDENCE_LINKS);
+            if (references.length < MAX_EVIDENCE_LINKS &&
+                !references.some((r) => r.target === ref.target && r.anchor === ref.anchor))
+                references.push(ref);
+        }
+        // A line made only of wiki references supplies pointers, not quoted material.
+        if (!text.replace(WIKI_LINK, '').trim())
+            continue;
+        const material = text.replace(WIKI_LINK, (link, target) => isSessionEvidenceTarget(target.trim()) ? '' : link).replace(/\s+/g, ' ').trim();
+        pushUnique(quotes, material.length > MAX_QUOTE_CHARS ? material.slice(0, MAX_QUOTE_CHARS) + '…' : material, MAX_EVIDENCE_QUOTES);
+        // Link labels and bare URLs do not establish locally reviewable material.
+        const localText = material.replace(/\[[^\]]*\]\(https?:\/\/[^)]+\)/g, '').replace(WIKI_LINK, '').replace(URL, '');
+        if (/[\p{L}\p{N}]/u.test(localText))
+            hasLocalQuote = true;
+        for (const m of material.matchAll(URL)) {
             pushUnique(urls, String(m[0]).replace(URL_TAIL, ''), MAX_EVIDENCE_URLS);
         }
-        for (const m of text.matchAll(WIKI_LINK))
-            pushUnique(links, String(m[1] ?? ''), MAX_EVIDENCE_LINKS);
     }
-    return { quotes, urls, links };
+    return { quotes, urls, links, references, hasLocalQuote };
 }

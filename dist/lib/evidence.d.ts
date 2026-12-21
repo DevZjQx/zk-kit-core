@@ -16,6 +16,12 @@ export interface NoteEvidence {
     /** Raw `[[link]]` targets from reference sections, up to MAX_EVIDENCE_LINKS — one more hop reaches the source material */
     links: string[];
 }
+export interface EvidenceReference {
+    target: string;
+    /** Present for raw Pi session references, including an empty fragment. */
+    anchor?: string;
+}
+export declare function evidenceReferencesOf(text: string): EvidenceReference[];
 /**
  * Extract the contents of "References / Quotes" sections from a note.
  *
@@ -23,4 +29,7 @@ export interface NoteEvidence {
  * ending at the next heading. Does not judge whether text is a real quote or whether it is correct —
  * that is for humans and the agent.
  */
-export declare function noteEvidenceOf(content: string): NoteEvidence;
+export declare function noteEvidenceOf(content: string): NoteEvidence & {
+    references: EvidenceReference[];
+    hasLocalQuote: boolean;
+};
