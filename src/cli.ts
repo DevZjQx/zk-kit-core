@@ -442,7 +442,7 @@ async function doctor(): Promise<boolean> {
   const present = payload.files.filter((f) => f.present)
   rows.push(
     present.length === 0
-      ? '✓ Memory: not enabled (no AGENTS.md / USER.md / MEMORY.md at root)'
+      ? '· Memory: not enabled (no AGENTS.md / USER.md / MEMORY.md at root)'
       : `${payload.words <= payload.budget ? '✓' : '✗'} Memory: ${payload.words}/${payload.budget} words (${formatFileShares(payload.files, payload.tocWords)})` +
         (payload.truncatedWords > 0 ? `, truncated ${payload.truncatedWords} words` : '') +
         (payload.retiredWords > 0 ? `, ${payload.retiredWords} words omitted as retired` : ''),
