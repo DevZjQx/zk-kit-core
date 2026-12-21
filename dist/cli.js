@@ -16,7 +16,6 @@ import { entryPointLines, entryPointsOf } from './lib/entry-points.js';
 import { archivedCounterparts, describeCounterEntries } from './lib/archive-probe.js';
 import { dreamNotebook, STALE_DAYS, verifyMemoryClaim } from './lib/dream.js';
 import { isVerificationVerdict, readMemoryVerifications, VERDICTS } from './lib/memory-verification.js';
-import { correctMemoryClaim } from './lib/memory-correction.js';
 import { tidyTags } from './lib/tidy.js';
 const HELP = `zk-kit — command line for dsh-zdiary-kit
 
@@ -41,7 +40,6 @@ const HELP = `zk-kit — command line for dsh-zdiary-kit
   zk-kit dream [--days N]             Promotion material: new in window / daily loose ends / most cited (read-only; without days, window follows DREAMS.md last dream)
   zk-kit verify <claim-id> --verdict pending|supported|contradicted|insufficient [--json]
   zk-kit verify --history [--json]   Show saved MEMORY reviews
-  zk-kit correct <claim-id> --replacement '- New conclusion' [--confirm] [--json]
                                       Preview by default; --confirm writes and reruns Recall
   zk-kit tidy [--fix]                 Remove body tag paragraphs duplicated in frontmatter (dry run by default; --fix writes, idempotent)
   zk-kit query [-- <zk list args>]    Pass through to zk list (--notebook-dir / --format / -x are replaced)
@@ -757,23 +755,6 @@ async function main() {
                 throw new ZkError(usage);
             const r = await verifyMemoryClaim(cfg, pos[0], verdict);
             print(json ? r : `Recorded ${r.verdict} · evidence ${r.evidenceStatus}${r.superseded ? ' · superseded' : ''} · ${r.checkedAt}`, json);
-            return;
-        }
-        case 'correct': {
-            const usage = `Usage: zk-kit correct <claim-id> --replacement "- New conclusion" [--confirm] [--json]`;
-            const replacement = str(flags.replacement);
-            if (pos.length !== 1 || !replacement || Object.keys(flags).some((key) => !['json', 'replacement', 'confirm'].includes(key))) {
-                throw new ZkError(usage);
-            }
-            const result = await correctMemoryClaim(cfg, {
-                claimId: pos[0], replacement,
-                confirm: flags.confirm === true || flags.confirm === 'true',
-            });
-            print(json ? result : `${result.dryRun ? 'Preview' : 'Applied'} correction: ${result.affectedEntries} claim → ${result.replacement}` +
-                `\nLinked notes to review (not modified): ${result.affectedNotes.join(', ') || 'none detected'}` +
-                `\nExact policy-text matches (not modified): ${result.affectedRules.join(', ') || 'none detected'}` +
-                `\nImpact scope: ${result.impact.scope}; ${result.impact.complete ? 'files checked' : `incomplete; unreadable: ${result.impact.unreadable.join(', ')}`}` +
-                (result.dryRun ? '\nRe-run with --confirm to write.' : `\nRecall: replacement ${result.recall.foundReplacement ? 'found' : 'not found'}; stale claim ${result.recall.staleClaimPresent ? 'still found' : 'not found'}`), json);
             return;
         }
         case 'tidy': {

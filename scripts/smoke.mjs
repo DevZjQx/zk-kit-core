@@ -64,21 +64,8 @@ try {
   assert.throws(() => json('verify', before.claimId, '--verdict', 'pending'), /Invalid memory verification history/)
   assert.equal(fs.readFileSync(sidecar, 'utf8'), '{broken')
   assert.match(json('dream').evidence.verificationError, /Invalid memory verification history/)
-  const replacement = `- Waypoint is on the east side. [[${note.path}]]`
-  const original = fs.readFileSync(memoryPath, 'utf8')
-  const preview = json('correct', before.claimId, '--replacement', replacement)
-  assert.equal(preview.dryRun, true)
-  assert.equal(preview.impact.complete, false)
-  assert.equal(fs.readFileSync(memoryPath, 'utf8'), original)
-  const applied = json('correct', before.claimId, '--replacement', replacement, '--confirm')
-  assert.equal(applied.memoryChanged, true)
-  assert.deepEqual(applied.recall, { checked: true, foundReplacement: true, staleClaimPresent: false })
-  const corrected = fs.readFileSync(memoryPath, 'utf8')
-  assert.ok(corrected.includes(replacement))
-  assert.match(corrected, /\[superseded \d{4}-\d{2}-\d{2}\] Waypoint is on the west side/)
-  assert.equal(json('correct', before.claimId, '--replacement', replacement, '--confirm').memoryChanged, false)
-  assert.equal(fs.readFileSync(memoryPath, 'utf8'), corrected)
-  console.log(`Packaged zk-kit CLI passed on ${process.version}: help, init, new, search, recall, lint, dream, verify, correct`)
+  assert.throws(() => cli('correct'), /Unknown command: correct/)
+  console.log(`Packaged zk-kit CLI passed on ${process.version}: help, init, new, search, recall, lint, dream, verify`)
 } finally {
   fs.rmSync(workspace, { recursive: true, force: true })
 }

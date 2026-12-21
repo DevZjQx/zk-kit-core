@@ -72,4 +72,4 @@ See the [CLI guide](cli.md) for standalone installation and path config.
 
 ### Correcting a MEMORY entry
 
-Use `zk-kit correct <claim-id> --replacement "- New conclusion [[notes/source]]" --json` to preview a single-line replacement. Review the cited evidence and impact report, then repeat with `--confirm` to write MEMORY.md, retire the original entry, and check Recall entry points. Repeat the confirmed command to retry the Recall check after an interruption. The impact report covers direct path links and exact policy-text matches only. Review related files separately. Recall checks the displayed MEMORY entry points and does not establish semantic correctness of other notes.
+Review the cited evidence, then edit `MEMORY.md` directly and update the source links. Use `zk-kit lint` to check links and `zk-kit recall <query>` to inspect which entries surface for a related query.
